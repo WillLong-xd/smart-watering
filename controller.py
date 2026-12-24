@@ -1,6 +1,7 @@
 """控制核心：定期量測、判斷是否澆水，並執行所有安全機制。
 
-只有一條背景執行緒會操作感測器與水泵；網頁只能「提出要求」，
+每盆植物各有一個控制器，各自計算濕度、滲透時間與鎖定狀態。
+每個控制器只有一條背景執行緒會操作感測器與水泵；網頁只能「提出要求」，
 因此不會發生兩邊同時啟動水泵的情況。
 """
 import logging
@@ -16,7 +17,8 @@ log = logging.getLogger(__name__)
 
 
 class WateringController:
-    def __init__(self, sensor, pump, calibration, clock=time.monotonic):
+    def __init__(self, sensor, pump, calibration, clock=time.monotonic, name="植物"):
+        self._name = name
         self._sensor = sensor
         self._pump = pump
         self._calibration = calibration  # (dry, wet) 或 None
@@ -76,6 +78,7 @@ class WateringController:
     def status(self):
         with self._lock:
             return {
+                "name": self._name,
                 "moisture": self._moisture,
                 "raw": self._raw,
                 "threshold": config.DRY_THRESHOLD,
@@ -197,5 +200,5 @@ class WateringController:
         return max(0, round(duration - (self._clock() - self._last_watered)))
 
     def _add_event(self, text):
-        log.info(text)
+        log.info("[%s] %s", self._name, text)
         self._events.appendleft({"time": datetime.now().strftime("%H:%M:%S"), "text": text})

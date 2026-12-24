@@ -8,15 +8,21 @@ import logging
 import signal
 import sys
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request
 
 import config
 from controller import WateringController
 from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration
 
 
-def create_app(controller, simulate=False):
+def create_app(controllers, simulate=False):
     app = Flask(__name__)
+
+    def pot(number):
+        """網址中的編號從 1 開始。"""
+        if not 1 <= number <= len(controllers):
+            abort(404)
+        return controllers[number - 1]
 
     def reply(result):
         ok, message = result
@@ -24,22 +30,26 @@ def create_app(controller, simulate=False):
 
     @app.get("/")
     def index():
-        return render_template("index.html", simulate=simulate)
+        return render_template(
+            "index.html", simulate=simulate, names=[p["name"] for p in config.POTS])
 
     @app.get("/api/status")
     def status():
-        return jsonify(controller.status())
+        return jsonify([c.status() for c in controllers])
 
-    @app.post("/api/water")
-    def water():
-        return reply(controller.request_manual())
+    @app.post("/api/pots/<int:number>/water")
+    def water(number):
+        return reply(pot(number).request_manual())
 
     @app.post("/api/stop")
     def stop():
-        return reply(controller.emergency_stop())
+        for controller in controllers:
+            controller.emergency_stop()
+        return reply((True, "所有水泵已停止，自動澆水已關閉"))
 
-    @app.post("/api/auto")
-    def auto():
+    @app.post("/api/pots/<int:number>/auto")
+    def auto(number):
+        controller = pot(number)
         data = request.get_json(silent=True)
         enabled = data.get("enabled") if isinstance(data, dict) else None
         if not isinstance(enabled, bool):
@@ -49,17 +59,20 @@ def create_app(controller, simulate=False):
     return app
 
 
-def build_controller(simulate):
+def build_controllers(simulate):
     if simulate:
         # 縮短等待時間，方便展示完整流程
         config.READ_INTERVAL = 1
         config.SOAK_SECONDS = 10
         config.MANUAL_COOLDOWN = 5
-        soil = SimulatedSoil()
-        return WateringController(soil, Pump(relay=soil), (soil.DRY, soil.WET))
-    # 先建立水泵物件，確保繼電器一開始就是關閉狀態
-    pump = Pump()
-    return WateringController(SoilSensor(), pump, load_calibration())
+        soils = [SimulatedSoil() for _ in config.POTS]
+        return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=p["name"])
+                for p, soil in zip(config.POTS, soils)]
+    # 先建立所有水泵物件，確保一開始全部都是關閉狀態
+    pumps = [Pump(p["pump_pin"]) for p in config.POTS]
+    return [WateringController(SoilSensor(p["channel"]), pump,
+                               load_calibration(p["channel"]), name=p["name"])
+            for p, pump in zip(config.POTS, pumps)]
 
 
 def main():
@@ -73,14 +86,18 @@ def main():
     # 讓 kill / systemd 停止程式時也會執行 finally，把水泵關掉
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
-    controller = build_controller(args.simulate)
-    controller.start()
+    controllers = build_controllers(args.simulate)
+    for controller in controllers:
+        controller.start()
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")
     try:
-        create_app(controller, args.simulate).run(
+        create_app(controllers, args.simulate).run(
             host=config.HOST, port=config.PORT, threaded=True)
     finally:
-        controller.shutdown()
+        for controller in controllers:
+            controller.emergency_stop()  # 先讓所有水泵停下，再逐一收尾
+        for controller in controllers:
+            controller.shutdown()
 
 
 if __name__ == "__main__":

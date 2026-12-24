@@ -1,5 +1,6 @@
 """不需硬體的測試。在 smart_watering 資料夾執行：python -m unittest discover tests"""
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config
 from app import create_app
 from controller import WateringController
+import hardware
 from hardware import Pump, SensorError, SoilSensor, check_samples, raw_to_percent
 
 DRY, WET = 800, 300
@@ -41,7 +43,7 @@ class FakePump:
         return seconds
 
 
-class FakeRelay:
+class FakeOutput:
     def __init__(self):
         self.active = False
         self.was_on = False
@@ -123,18 +125,18 @@ class ControllerTest(unittest.TestCase):
 
 class PumpTest(unittest.TestCase):
     def test_time_is_capped(self):
-        relay = FakeRelay()
+        output = FakeOutput()
         with patch.object(config, "MAX_PUMP_SECONDS", 0.1):
-            self.assertLess(Pump(relay).run(60), 1)
-        self.assertTrue(relay.was_on)
-        self.assertFalse(relay.active)
+            self.assertLess(Pump(output=output).run(60), 1)
+        self.assertTrue(output.was_on)
+        self.assertFalse(output.active)
 
     def test_stop_interrupts(self):
-        relay = FakeRelay()
-        pump = Pump(relay)
+        output = FakeOutput()
+        pump = Pump(output=output)
         threading.Timer(0.1, pump.stop).start()
         self.assertLess(pump.run(5), 2)
-        self.assertFalse(relay.active)
+        self.assertFalse(output.active)
 
 
 class SensorTest(unittest.TestCase):
@@ -154,23 +156,59 @@ class SensorTest(unittest.TestCase):
                 self.sent = data
                 return [0, 0b10, 0b00000001]
         sensor = SoilSensor.__new__(SoilSensor)
-        sensor._spi = FakeSpi()
+        sensor._spi, sensor._channel = FakeSpi(), 1
         self.assertEqual(sensor.read_raw(), 513)
-        self.assertEqual(sensor._spi.sent, [1, 0x80, 0])
+        self.assertEqual(sensor._spi.sent, [1, 0x90, 0])  # CH1
+
+
+class ConfigTest(unittest.TestCase):
+    def test_pump_is_active_high_and_starts_off(self):
+        """HW-517 是 High 開、Low 關；設錯會讓水泵一啟動就持續抽水。"""
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        gpiozero = SimpleNamespace(OutputDevice=MagicMock())
+        with patch.dict(sys.modules, gpiozero=gpiozero):
+            Pump(17)
+        gpiozero.OutputDevice.assert_called_once_with(17, active_high=True, initial_value=False)
+
+    def test_calibration_is_kept_per_channel(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(hardware, "CALIBRATION_FILE", Path(folder) / "c.json"):
+            self.assertIsNone(hardware.load_calibration(0))
+            hardware.save_calibration(0, 800, 300)
+            hardware.save_calibration(1, 820, 310)
+            self.assertEqual(hardware.load_calibration(0), (800, 300))
+            self.assertEqual(hardware.load_calibration(1), (820, 310))
 
 
 class WebTest(unittest.TestCase):
+    def setUp(self):
+        self.controllers = [WateringController(FakeSensor(80), FakePump(), (DRY, WET))
+                            for _ in range(2)]
+        self.web = create_app(self.controllers).test_client()
+
     def test_api(self):
-        c = WateringController(FakeSensor(80), FakePump(), (DRY, WET))
-        web = create_app(c).test_client()
+        web = self.web
         self.assertEqual(web.get("/").status_code, 200)
-        self.assertEqual(web.post("/api/water").status_code, 200)
-        self.assertEqual(web.post("/api/water").status_code, 409)
-        self.assertEqual(web.get("/api/water").status_code, 405)
-        self.assertEqual(web.post("/api/auto", json={"enabled": "no"}).status_code, 400)
-        self.assertEqual(web.post("/api/auto", json=[1]).status_code, 400)
-        web.post("/api/auto", json={"enabled": False})
-        self.assertFalse(web.get("/api/status").get_json()["auto"])
+        self.assertEqual(web.post("/api/pots/1/water").status_code, 200)
+        self.assertEqual(web.post("/api/pots/1/water").status_code, 409)
+        self.assertEqual(web.get("/api/pots/1/water").status_code, 405)
+        self.assertEqual(web.post("/api/pots/0/water").status_code, 404)
+        self.assertEqual(web.post("/api/pots/3/water").status_code, 404)
+        self.assertEqual(web.post("/api/pots/1/auto", json={"enabled": "no"}).status_code, 400)
+        self.assertEqual(web.post("/api/pots/1/auto", json=[1]).status_code, 400)
+
+    def test_pots_are_independent(self):
+        self.web.post("/api/pots/2/water")
+        for c in self.controllers:
+            c.step()
+        self.assertEqual([len(c._pump.runs) for c in self.controllers], [0, 1])
+        self.web.post("/api/pots/1/auto", json={"enabled": False})
+        self.assertEqual([s["auto"] for s in self.web.get("/api/status").get_json()], [False, True])
+
+    def test_stop_affects_all_pots(self):
+        self.web.post("/api/stop")
+        self.assertEqual([s["auto"] for s in self.web.get("/api/status").get_json()], [False, False])
 
 
 if __name__ == "__main__":

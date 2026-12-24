@@ -23,13 +23,15 @@
   button { width: 100%; min-height: 48px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
   button:focus-visible { outline: 3px solid #7fa6d6; outline-offset: 2px; }
-  #water { background: #2f7d4f; color: #fff; }
-  #stop { background: #a5331b; color: #fff; margin-top: 10px; }
-  #auto { width: auto; min-height: 44px; padding: 0 16px; background: #e3e8df; color: inherit; }
-  #message { min-height: 1.5em; margin: 10px 0 0; }
+  .water { background: #2f7d4f; color: #fff; }
+  #stop { background: #a5331b; color: #fff; margin-bottom: 12px; }
+  .auto { width: auto; min-height: 44px; padding: 0 16px; background: #e3e8df; color: inherit; }
+  .message { min-height: 1.5em; margin: 10px 0 0; }
+  h3 { font-size: .9rem; margin: 8px 0 0; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 4px 0; }
   li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
+  .note { border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; }
   [hidden] { display: none; }
 </style>
 </head>
@@ -37,54 +39,59 @@
 <main>
   <h1>智慧植物自動澆水系統 {% if simulate %}<span class="sim">模擬資料</span>{% endif %}</h1>
 
-  <section id="alert" class="alert" role="alert" hidden></section>
+  <section id="offline" class="alert" role="alert" hidden>無法連線到澆水系統，畫面上的資料可能不是最新的。</section>
 
-  <section>
-    <h2>土壤濕度</h2>
-    <div class="value" id="moisture">--</div>
-    <div class="bar"><div class="fill" id="fill"></div><div class="mark" id="mark"></div></div>
-    <div class="muted" id="detail">連線中…</div>
-  </section>
+  <button id="stop">緊急停止所有水泵</button>
+  <p id="stopMessage" class="muted" role="status" hidden></p>
 
-  <section>
-    <div class="row"><span>水泵</span><strong id="pump">--</strong></div>
-    <div class="row"><span>自動澆水：<strong id="autoState">--</strong></span><button id="auto" disabled>--</button></div>
-    <button id="water" disabled>手動澆水一次</button>
-    <button id="stop">緊急停止</button>
-    <p id="message" class="muted" role="status"></p>
+  {% for name in names %}
+  <section class="pot">
+    <h2>{{ name }}</h2>
+    <p class="alert note" role="alert" hidden></p>
+    <div class="value">--</div>
+    <div class="bar"><div class="fill"></div><div class="mark"></div></div>
+    <div class="muted detail">連線中…</div>
+    <div class="row"><span>水泵</span><strong class="pump">--</strong></div>
+    <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
+    <button class="water" disabled>手動澆水一次</button>
+    <p class="muted message" role="status"></p>
+    <h3>最近紀錄</h3>
+    <ul class="events"></ul>
   </section>
-
-  <section>
-    <h2>最近紀錄</h2>
-    <ul id="events"></ul>
-  </section>
+  {% endfor %}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let state = null;
+const pots = [...document.querySelectorAll(".pot")];
+const states = [];
 
-function render(s) {
-  state = s;
+function setAlert(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = !text;
+}
+
+function render(pot, s) {
+  const q = name => pot.querySelector("." + name);
   const known = s.moisture !== null;
-  $("moisture").textContent = known ? s.moisture + "%" : "--";
-  $("fill").style.width = (known ? s.moisture : 0) + "%";
-  $("fill").classList.toggle("dry", known && s.moisture < s.threshold);
-  $("mark").style.left = s.threshold + "%";
-  $("detail").textContent = `低於 ${s.threshold}% 時澆水｜ADC 原始值 ${s.raw ?? "--"}`;
+  q("value").textContent = known ? s.moisture + "%" : "--";
+  q("fill").style.width = (known ? s.moisture : 0) + "%";
+  q("fill").classList.toggle("dry", known && s.moisture < s.threshold);
+  q("mark").style.left = s.threshold + "%";
+  q("detail").textContent = `低於 ${s.threshold}% 時澆水｜ADC 原始值 ${s.raw ?? "--"}`;
 
-  $("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止（等待滲透 ${s.soak_remaining} 秒）` : "停止";
-  $("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
-  $("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
-  $("auto").disabled = false;
-  $("water").disabled = s.pumping;
+  q("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止（等待滲透 ${s.soak_remaining} 秒）` : "停止";
+  q("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
+  q("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
+  q("auto").disabled = false;
+  q("water").disabled = s.pumping;
 
   const alerts = [];
   if (!s.calibrated) alerts.push("感測器尚未校正，自動澆水停用。請執行 calibrate.py。");
   if (s.error) alerts.push(s.error);
   if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
-  showAlert(alerts.join(" "));
+  setAlert(q("note"), alerts.join(" "));
 
-  $("events").replaceChildren(...(s.events.length ? s.events : [{time: "", text: "尚無紀錄"}]).map(e => {
+  q("events").replaceChildren(...(s.events.length ? s.events : [{time: "", text: "尚無紀錄"}]).map(e => {
     const li = document.createElement("li"), t = document.createElement("time");
     t.textContent = e.time;
     li.append(t, e.text);
@@ -92,39 +99,40 @@ function render(s) {
   }));
 }
 
-function showAlert(text) {
-  if ($("alert").textContent !== text) $("alert").textContent = text;
-  $("alert").hidden = !text;
-}
-
 async function refresh() {
   try {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
-    render(await r.json());
+    (await r.json()).forEach((s, i) => render(pots[i], states[i] = s));
+    $("offline").hidden = true;
   } catch {
-    showAlert("無法連線到澆水系統，畫面上的資料可能不是最新的。");
-    $("water").disabled = $("auto").disabled = true;
+    $("offline").hidden = false;
+    document.querySelectorAll(".water, .auto").forEach(b => b.disabled = true);
   }
 }
 
-async function send(path, body) {
+async function send(path, output, body) {
+  output.hidden = false;
   try {
     const r = await fetch(path, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body ?? {}),
     });
-    $("message").textContent = (await r.json()).message;
+    output.textContent = (await r.json()).message;
   } catch {
-    $("message").textContent = "指令沒有送出，請檢查網路連線。";
+    output.textContent = "指令沒有送出，請檢查網路連線。";
   }
   refresh();
 }
 
-$("water").onclick = () => send("/api/water");
-$("stop").onclick = () => send("/api/stop");
-$("auto").onclick = () => send("/api/auto", {enabled: state.locked || !state.auto});
+$("stop").onclick = () => send("/api/stop", $("stopMessage"));
+pots.forEach((pot, i) => {
+  const api = `/api/pots/${i + 1}/`, message = pot.querySelector(".message");
+  pot.querySelector(".water").onclick = () => send(api + "water", message);
+  pot.querySelector(".auto").onclick = () =>
+    send(api + "auto", message, {enabled: states[i].locked || !states[i].auto});
+});
 
 (async function poll() {
   await refresh();

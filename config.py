@@ -1,11 +1,15 @@
 """系統設定：所有可調整的參數都集中在這裡。"""
 
 # ---- 硬體腳位 ----
-RELAY_PIN = 17             # 繼電器 IN 接的 GPIO（BCM 編號）
-RELAY_ACTIVE_HIGH = False  # 低電位觸發的繼電器 = False；高電位觸發 = True
+# 每盆植物一組：channel = MCP3008 通道，pump_pin = 水泵模組 TRIG 的 GPIO（BCM 編號）
+# 有接第二組感測器與水泵時，把第二行開頭的 # 刪掉即可。
+POTS = [
+    {"name": "植物 1", "channel": 0, "pump_pin": 17},    # CH0，實體腳位 11
+    # {"name": "植物 2", "channel": 1, "pump_pin": 27},  # CH1，實體腳位 13
+]
+PUMP_ACTIVE_HIGH = True    # HW-517：High = 水泵開，Low = 水泵關
 SPI_BUS = 0
 SPI_DEVICE = 0             # CE0 = 0，CE1 = 1
-SENSOR_CHANNEL = 0         # 土壤感測器接在 MCP3008 的 CH0
 
 # ---- 感測器 ----
 READ_INTERVAL = 5          # 每隔幾秒讀一次土壤濕度

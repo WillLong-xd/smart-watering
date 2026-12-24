@@ -1,4 +1,4 @@
-"""硬體層：MCP3008 土壤感測器與繼電器水泵，以及不需硬體的模擬版本。"""
+"""硬體層：MCP3008 土壤感測器與 MOS 模組（HW-517）水泵，以及不需硬體的模擬版本。"""
 import json
 import random
 import statistics
@@ -17,20 +17,27 @@ class SensorError(Exception):
 
 # ---------------- 校正 ----------------
 
-def load_calibration():
-    """回傳 (乾土原始值, 濕土原始值)；尚未校正則回傳 None。"""
+def _read_calibration_file():
     if not CALIBRATION_FILE.exists():
-        return None
-    data = json.loads(CALIBRATION_FILE.read_text(encoding="utf-8"))
-    return data["dry"], data["wet"]
+        return {}
+    return json.loads(CALIBRATION_FILE.read_text(encoding="utf-8"))
 
 
-def save_calibration(dry, wet):
-    CALIBRATION_FILE.write_text(json.dumps({"dry": dry, "wet": wet}), encoding="utf-8")
+def load_calibration(channel):
+    """回傳該通道的 (乾土原始值, 濕土原始值)；尚未校正則回傳 None。"""
+    entry = _read_calibration_file().get(f"CH{channel}")
+    return (entry["dry"], entry["wet"]) if entry else None
+
+
+def save_calibration(channel, dry, wet):
+    """只更新該通道，保留其他通道的校正值。"""
+    data = _read_calibration_file()
+    data[f"CH{channel}"] = {"dry": dry, "wet": wet}
+    CALIBRATION_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def raw_to_percent(raw, dry, wet):
-    """把 ADC 原始值換算成 0~100%。乾值比濕值大或小都適用。"""
+    """把 ADC 原始值換算成 0~100%（原始值越大代表越乾）。"""
     percent = (raw - dry) / (wet - dry) * 100
     return round(max(0, min(100, percent)), 1)
 
@@ -38,10 +45,11 @@ def raw_to_percent(raw, dry, wet):
 # ---------------- 感測器 ----------------
 
 class SoilSensor:
-    """透過 SPI 讀取 MCP3008。"""
+    """透過 SPI 讀取 MCP3008 的一個通道。"""
 
-    def __init__(self):
+    def __init__(self, channel):
         import spidev  # 只有樹莓派上才有，所以在這裡才載入
+        self._channel = channel
         self._spi = spidev.SpiDev()
         self._spi.open(config.SPI_BUS, config.SPI_DEVICE)
         self._spi.max_speed_hz = 1_000_000
@@ -49,7 +57,7 @@ class SoilSensor:
 
     def _read_once(self):
         # 送出：起始位元、單端模式 + 通道編號、空位元組；回傳 10-bit 結果
-        reply = self._spi.xfer2([1, (8 + config.SENSOR_CHANNEL) << 4, 0])
+        reply = self._spi.xfer2([1, (8 + self._channel) << 4, 0])
         return ((reply[1] & 0b11) << 8) | reply[2]
 
     def read_raw(self):
@@ -76,15 +84,14 @@ def check_samples(samples):
 # ---------------- 水泵 ----------------
 
 class Pump:
-    """透過繼電器控制水泵。run() 保證時間到、被中止或出錯時都會關閉。"""
+    """透過 MOS 模組控制水泵。run() 保證時間到、被中止或出錯時都會關閉。"""
 
-    def __init__(self, relay=None):
-        if relay is None:
+    def __init__(self, pin=None, output=None):
+        if output is None:
             from gpiozero import OutputDevice
-            relay = OutputDevice(config.RELAY_PIN,
-                                 active_high=config.RELAY_ACTIVE_HIGH,
-                                 initial_value=False)
-        self._relay = relay
+            output = OutputDevice(pin, active_high=config.PUMP_ACTIVE_HIGH,
+                                  initial_value=False)
+        self._output = output
         self._stop = threading.Event()
 
     def arm(self):
@@ -97,10 +104,10 @@ class Pump:
         start = time.monotonic()
         try:
             if not self._stop.is_set():
-                self._relay.on()
+                self._output.on()
                 self._stop.wait(seconds)
         finally:
-            self._relay.off()
+            self._output.off()
         return time.monotonic() - start
 
     def stop(self):
@@ -109,14 +116,14 @@ class Pump:
 
     def close(self):
         self._stop.set()
-        self._relay.off()
-        self._relay.close()
+        self._output.off()
+        self._output.close()
 
 
 # ---------------- 模擬 ----------------
 
 class SimulatedSoil:
-    """模擬一盆會慢慢變乾的土，同時扮演感測器與繼電器。"""
+    """模擬一盆會慢慢變乾的土，同時扮演感測器與水泵模組。"""
 
     DRY, WET = 800, 350
 

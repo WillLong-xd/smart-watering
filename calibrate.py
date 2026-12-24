@@ -18,8 +18,9 @@ def measure(sensor, prompt):
     return value
 
 
-def main():
-    sensor = SoilSensor()
+def calibrate(pot):
+    print(f"\n=== {pot['name']}（MCP3008 CH{pot['channel']}）===")
+    sensor = SoilSensor(pot["channel"])
     try:
         dry = measure(sensor, "1. 把感測器插入「乾土」，完成後按 Enter：")
         wet = measure(sensor, "2. 把感測器插入「剛澆透的濕土」，完成後按 Enter：")
@@ -30,11 +31,18 @@ def main():
     finally:
         sensor.close()
 
-    if abs(dry - wet) < 50:
-        print("校正失敗：乾濕讀值太接近，請檢查感測器與接線。")
+    # 我們的感測器是數值越大越乾，所以乾土的數值必須明顯較大
+    if dry - wet < 50:
+        print("校正失敗：乾土的數值應該明顯大於濕土，請確認乾濕順序與接線。")
         return
-    save_calibration(dry, wet)
-    print("校正完成，已存入 calibration.json。請重新啟動 app.py。")
+    save_calibration(pot["channel"], dry, wet)
+    print("校正完成，已存入 calibration.json。")
+
+
+def main():
+    for pot in config.POTS:
+        calibrate(pot)
+    print("\n請重新啟動 app.py 以套用新的校正值。")
 
 
 if __name__ == "__main__":

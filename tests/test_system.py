@@ -231,7 +231,9 @@ class WebTest(unittest.TestCase):
 
     def test_water_all_skips_busy_pot(self):
         self.web.post("/api/pots/1/water")
-        self.assertEqual(self.web.post("/api/water").status_code, 200)
+        first = self.web.post("/api/water")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.get_json()["messages"], ["水泵正在運作中", "已開始手動澆水"])
         self.assertEqual(self.web.post("/api/water").status_code, 409)
         for c in self.controllers:
             c.step()

@@ -27,7 +27,10 @@
   .water { background: #2f7d4f; color: #fff; }
   #stop { background: #a5331b; color: #fff; margin-bottom: 12px; }
   .auto { width: auto; min-height: 44px; padding: 0 16px; background: #e3e8df; color: inherit; }
-  .message { min-height: 1.5em; margin: 10px 0 0; }
+  /* 訊息在卡片上方，預留兩行空間並靠下對齊，出現或消失時版面不會跳動 */
+  .message { display: flex; align-items: flex-end; min-height: 3em; margin: 0 0 6px; }
+  .col { display: flex; flex-direction: column; }
+  .col .pot { flex: 1; }
   h3 { font-size: .9rem; margin: 8px 0 0; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 4px 0; }
@@ -36,11 +39,9 @@
   .pots { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
   main.multi { max-width: 760px; }
   #waterAll { margin-bottom: 12px; }
-  #allMessage { min-height: 1.5em; margin: 0 0 12px; }  /* 預留空間，訊息出現或消失時版面不會跳動 */
   /* 手機寬度：兩盆仍然左右並排，縮小字級並讓較長的內容換行 */
   @media (max-width: 600px) {
     .multi { padding: 16px 10px; }
-    .multi #allMessage { min-height: 3em; }
     .multi .pots { gap: 8px; }
     .multi .pot { padding: 12px 10px; }
     .multi .value { font-size: 2.1rem; }
@@ -61,10 +62,11 @@
   {% if names|length > 1 %}
   <button id="waterAll" class="water" disabled>全部澆水一次</button>
   {% endif %}
-  <p id="allMessage" class="muted" role="status"></p>
 
   <div class="pots">
   {% for name in names %}
+  <div class="col">
+  <p class="muted message" role="status"></p>
   <section class="pot">
     <h2>{{ name }}</h2>
     <p class="alert note" role="alert" hidden></p>
@@ -74,16 +76,17 @@
     <div class="row"><span>水泵</span><strong class="pump">--</strong></div>
     <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
     <button class="water" disabled>手動澆水一次</button>
-    <p class="muted message" role="status"></p>
     <h3>最近紀錄</h3>
     <ul class="events"></ul>
   </section>
+  </div>
   {% endfor %}
   </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const pots = [...document.querySelectorAll(".pot")];
+const messages = [...document.querySelectorAll(".message")];
 const states = [];
 
 function setAlert(el, text) {
@@ -146,24 +149,26 @@ function showMessage(output, text) {
   timers.set(output, setTimeout(() => output.textContent = "", MESSAGE_MS));
 }
 
-async function send(path, output, body) {
+// outputs：要顯示結果的訊息欄；對全部植物的操作會傳回每盆各自的訊息
+async function send(path, outputs, body) {
   try {
     const r = await fetch(path, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body ?? {}),
     });
-    showMessage(output, (await r.json()).message);
+    const data = await r.json();
+    outputs.forEach((output, i) => showMessage(output, data.messages ? data.messages[i] : data.message));
   } catch {
-    showMessage(output, "指令沒有送出，請檢查網路連線。");
+    outputs.forEach(output => showMessage(output, "指令沒有送出，請檢查網路連線。"));
   }
   refresh();
 }
 
-$("stop").onclick = () => send("/api/stop", $("allMessage"));
-$("waterAll")?.addEventListener("click", () => send("/api/water", $("allMessage")));
+$("stop").onclick = () => send("/api/stop", messages);
+$("waterAll")?.addEventListener("click", () => send("/api/water", messages));
 pots.forEach((pot, i) => {
-  const api = `/api/pots/${i + 1}/`, message = pot.querySelector(".message");
+  const api = `/api/pots/${i + 1}/`, message = [messages[i]];
   pot.querySelector(".water").onclick = () => send(api + "water", message);
   pot.querySelector(".auto").onclick = () =>
     send(api + "auto", message, {enabled: states[i].locked || !states[i].auto});

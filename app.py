@@ -28,6 +28,11 @@ def create_app(controllers, simulate=False):
         ok, message = result
         return jsonify(ok=ok, message=message), 200 if ok else 409
 
+    def reply_all(results):
+        """回傳每盆各自的結果，順序與植物相同；全部失敗才算失敗。"""
+        ok = any(ok for ok, _ in results)
+        return jsonify(ok=ok, messages=[text for _, text in results]), 200 if ok else 409
+
     @app.get("/")
     def index():
         return render_template(
@@ -44,15 +49,11 @@ def create_app(controllers, simulate=False):
     @app.post("/api/water")
     def water_all():
         """每盆各澆一次；正在澆水或剛澆過的那盆會被略過。"""
-        results = [(c.status()["name"], *c.request_manual()) for c in controllers]
-        message = "；".join(f"{name}：{text}" for name, _, text in results)
-        return reply((any(ok for _, ok, _ in results), message))
+        return reply_all([c.request_manual() for c in controllers])
 
     @app.post("/api/stop")
     def stop():
-        for controller in controllers:
-            controller.emergency_stop()
-        return reply((True, "所有水泵已停止，自動澆水已關閉"))
+        return reply_all([c.emergency_stop() for c in controllers])
 
     @app.post("/api/pots/<int:number>/auto")
     def auto(number):

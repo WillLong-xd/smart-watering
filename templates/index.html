@@ -13,6 +13,7 @@
   section { background: #fff; border: 1px solid #d9e0d5; border-radius: 10px; padding: 16px; margin-bottom: 12px; }
   .sim { font-size: .8rem; font-weight: normal; background: #e8e3cf; padding: 2px 8px; border-radius: 4px; }
   .value { font-size: 3.25rem; font-weight: 700; line-height: 1.1; }
+  .detail { white-space: pre-line; }
   .bar { position: relative; height: 12px; background: #e3e8df; border-radius: 6px; margin: 12px 0 6px; }
   .fill { height: 100%; width: 0; background: #2f7d4f; border-radius: 6px; transition: width .4s; }
   .fill.dry { background: #b8651b; }
@@ -32,11 +33,26 @@
   li { padding: 4px 0; }
   li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
   .note { border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; }
+  .pots { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
+  main.multi { max-width: 760px; }
+  #waterAll { margin-bottom: 12px; }
+  #allMessage { margin: 0 0 12px; }
+  /* 手機寬度：兩盆仍然左右並排，縮小字級並讓較長的內容換行 */
+  @media (max-width: 600px) {
+    .multi { padding: 16px 10px; }
+    .multi .pots { gap: 8px; }
+    .multi .pot { padding: 12px 10px; }
+    .multi .value { font-size: 2.1rem; }
+    .multi .row { flex-direction: column; align-items: stretch; gap: 4px; }
+    .multi .pump { min-height: 3em; white-space: pre-line; }
+    .multi .auto { width: 100%; }
+    .multi .pot li time { display: block; }
+  }
   [hidden] { display: none; }
 </style>
 </head>
 <body>
-<main>
+<main{% if names|length > 1 %} class="multi"{% endif %}>
   <h1>智慧植物自動澆水系統 {% if simulate %}<span class="sim">模擬資料</span>{% endif %}</h1>
 
   <section id="offline" class="alert" role="alert" hidden>無法連線到澆水系統，畫面上的資料可能不是最新的。</section>
@@ -47,6 +63,7 @@
   {% endif %}
   <p id="allMessage" class="muted" role="status" hidden></p>
 
+  <div class="pots">
   {% for name in names %}
   <section class="pot">
     <h2>{{ name }}</h2>
@@ -62,6 +79,7 @@
     <ul class="events"></ul>
   </section>
   {% endfor %}
+  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -80,9 +98,9 @@ function render(pot, s) {
   q("fill").style.width = (known ? s.moisture : 0) + "%";
   q("fill").classList.toggle("dry", known && s.moisture < s.threshold);
   q("mark").style.left = s.threshold + "%";
-  q("detail").textContent = `低於 ${s.threshold}% 時澆水｜ADC 原始值 ${s.raw ?? "--"}`;
+  q("detail").textContent = `低於 ${s.threshold}% 時澆水\nADC 原始值 ${s.raw ?? "--"}`;
 
-  q("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止（等待滲透 ${s.soak_remaining} 秒）` : "停止";
+  q("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止\n（等待滲透 ${s.soak_remaining} 秒）` : "停止";
   q("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
   q("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
   q("auto").disabled = false;

@@ -42,7 +42,10 @@
   <section id="offline" class="alert" role="alert" hidden>無法連線到澆水系統，畫面上的資料可能不是最新的。</section>
 
   <button id="stop">緊急停止所有水泵</button>
-  <p id="stopMessage" class="muted" role="status" hidden></p>
+  {% if names|length > 1 %}
+  <button id="waterAll" class="water" disabled>全部澆水一次</button>
+  {% endif %}
+  <p id="allMessage" class="muted" role="status" hidden></p>
 
   {% for name in names %}
   <section class="pot">
@@ -104,6 +107,7 @@ async function refresh() {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
     (await r.json()).forEach((s, i) => render(pots[i], states[i] = s));
+    if ($("waterAll")) $("waterAll").disabled = states.every(s => s.pumping);
     $("offline").hidden = true;
   } catch {
     $("offline").hidden = false;
@@ -126,7 +130,8 @@ async function send(path, output, body) {
   refresh();
 }
 
-$("stop").onclick = () => send("/api/stop", $("stopMessage"));
+$("stop").onclick = () => send("/api/stop", $("allMessage"));
+$("waterAll")?.addEventListener("click", () => send("/api/water", $("allMessage")));
 pots.forEach((pot, i) => {
   const api = `/api/pots/${i + 1}/`, message = pot.querySelector(".message");
   pot.querySelector(".water").onclick = () => send(api + "water", message);

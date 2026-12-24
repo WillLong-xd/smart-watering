@@ -41,6 +41,13 @@ def create_app(controllers, simulate=False):
     def water(number):
         return reply(pot(number).request_manual())
 
+    @app.post("/api/water")
+    def water_all():
+        """每盆各澆一次；正在澆水或剛澆過的那盆會被略過。"""
+        results = [(c.status()["name"], *c.request_manual()) for c in controllers]
+        message = "；".join(f"{name}：{text}" for name, _, text in results)
+        return reply((any(ok for _, ok, _ in results), message))
+
     @app.post("/api/stop")
     def stop():
         for controller in controllers:

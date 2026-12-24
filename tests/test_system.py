@@ -206,6 +206,14 @@ class WebTest(unittest.TestCase):
         self.web.post("/api/pots/1/auto", json={"enabled": False})
         self.assertEqual([s["auto"] for s in self.web.get("/api/status").get_json()], [False, True])
 
+    def test_water_all_skips_busy_pot(self):
+        self.web.post("/api/pots/1/water")
+        self.assertEqual(self.web.post("/api/water").status_code, 200)
+        self.assertEqual(self.web.post("/api/water").status_code, 409)
+        for c in self.controllers:
+            c.step()
+        self.assertEqual([len(c._pump.runs) for c in self.controllers], [1, 1])
+
     def test_stop_affects_all_pots(self):
         self.web.post("/api/stop")
         self.assertEqual([s["auto"] for s in self.web.get("/api/status").get_json()], [False, False])

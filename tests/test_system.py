@@ -108,6 +108,18 @@ class ControllerTest(unittest.TestCase):
         self.now += config.MANUAL_COOLDOWN
         self.assertTrue(self.c.request_manual()[0])
 
+    def test_cannot_water_at_or_above_wet_limit(self):
+        self.make(config.WET_LIMIT)
+        self.c.step()
+        ok, message = self.c.request_manual()
+        self.assertFalse(ok)
+        self.assertIn("上限", message)
+        self.tick(config.READ_INTERVAL)
+        self.assertEqual(self.pump.runs, [])
+        self.sensor.percent = config.WET_LIMIT - 1  # 變乾後恢復可用
+        self.tick(config.READ_INTERVAL)
+        self.assertTrue(self.c.request_manual()[0])
+
     def test_emergency_stop_cancels_everything(self):
         self.make(10)
         self.c.request_manual()
@@ -179,6 +191,16 @@ class ConfigTest(unittest.TestCase):
             hardware.save_calibration(1, 820, 310)
             self.assertEqual(hardware.load_calibration(0), (800, 300))
             self.assertEqual(hardware.load_calibration(1), (820, 310))
+
+
+class SimulationTest(unittest.TestCase):
+    def test_pots_dry_at_different_rates(self):
+        slow, fast = (hardware.SimulatedSoil(rate) for rate in config.SIM_DRY_RATES)
+        for soil in (slow, fast):
+            soil._updated -= 10  # 假裝過了 10 秒
+            soil._update()
+        self.assertAlmostEqual(slow._moisture, 45 - 10 * config.SIM_DRY_RATES[0], delta=0.5)
+        self.assertAlmostEqual(fast._moisture, 45 - 10 * config.SIM_DRY_RATES[1], delta=0.5)
 
 
 class WebTest(unittest.TestCase):

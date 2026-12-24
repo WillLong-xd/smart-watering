@@ -127,7 +127,8 @@ class SimulatedSoil:
 
     DRY, WET = 800, 350
 
-    def __init__(self):
+    def __init__(self, dry_rate=0.7):
+        self._dry_rate = dry_rate  # 每秒下降的濕度（%）
         self._moisture = 45.0
         self._pump_on = False
         self._updated = time.monotonic()
@@ -135,7 +136,7 @@ class SimulatedSoil:
 
     def _update(self):
         now = time.monotonic()
-        rate = 7.0 if self._pump_on else -0.7  # 每秒濕度變化（%）
+        rate = 7.0 if self._pump_on else -self._dry_rate  # 每秒濕度變化（%）
         self._moisture += rate * (now - self._updated)
         self._moisture = max(0.0, min(100.0, self._moisture))
         self._updated = now

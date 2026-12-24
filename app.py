@@ -72,7 +72,8 @@ def build_controllers(simulate):
         config.READ_INTERVAL = 1
         config.SOAK_SECONDS = 10
         config.MANUAL_COOLDOWN = 5
-        soils = [SimulatedSoil() for _ in config.POTS]
+        rates = config.SIM_DRY_RATES
+        soils = [SimulatedSoil(rates[i % len(rates)]) for i in range(len(config.POTS))]
         return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=p["name"])
                 for p, soil in zip(config.POTS, soils)]
     # 先建立所有水泵物件，確保一開始全部都是關閉狀態

@@ -69,7 +69,7 @@
     <h2>{{ name }}</h2>
     <p class="alert note" role="alert" hidden></p>
     <div class="value">--</div>
-    <div class="bar"><div class="fill"></div><div class="mark"></div></div>
+    <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
     <div class="muted detail">連線中…</div>
     <div class="row"><span>水泵</span><strong class="pump">--</strong></div>
     <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
@@ -98,13 +98,15 @@ function render(pot, s) {
   q("fill").style.width = (known ? s.moisture : 0) + "%";
   q("fill").classList.toggle("dry", known && s.moisture < s.threshold);
   q("mark").style.left = s.threshold + "%";
-  q("detail").textContent = `低於 ${s.threshold}% 時澆水\nADC 原始值 ${s.raw ?? "--"}`;
+  q("limit").style.left = s.wet_limit + "%";
+  q("detail").textContent = `低於 ${s.threshold}% 自動澆水\n${s.wet_limit}% 以上無法澆水\nADC 原始值 ${s.raw ?? "--"}`;
 
   q("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止\n（等待滲透 ${s.soak_remaining} 秒）` : "停止";
   q("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
   q("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
   q("auto").disabled = false;
-  q("water").disabled = s.pumping;
+  q("water").disabled = s.pumping || s.too_wet;
+  q("water").textContent = s.too_wet ? "濕度已達上限" : "手動澆水一次";
 
   const alerts = [];
   if (!s.calibrated) alerts.push("感測器尚未校正，自動澆水停用。請執行 calibrate.py。");
@@ -125,7 +127,7 @@ async function refresh() {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
     (await r.json()).forEach((s, i) => render(pots[i], states[i] = s));
-    if ($("waterAll")) $("waterAll").disabled = states.every(s => s.pumping);
+    if ($("waterAll")) $("waterAll").disabled = states.every(s => s.pumping || s.too_wet);
     $("offline").hidden = true;
   } catch {
     $("offline").hidden = false;

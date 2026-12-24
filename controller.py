@@ -48,6 +48,8 @@ class WateringController:
         with self._lock:
             if self._pumping or self._manual_pending:
                 return False, "水泵正在運作中"
+            if self._too_wet():
+                return False, f"濕度已達 {config.WET_LIMIT}% 上限，無法澆水"
             wait = self._remaining(config.MANUAL_COOLDOWN)
             if wait > 0:
                 return False, f"剛澆過水，請等待 {wait} 秒"
@@ -82,6 +84,8 @@ class WateringController:
                 "moisture": self._moisture,
                 "raw": self._raw,
                 "threshold": config.DRY_THRESHOLD,
+                "wet_limit": config.WET_LIMIT,
+                "too_wet": self._too_wet(),
                 "pumping": self._pumping,
                 "auto": self._auto,
                 "locked": self._locked,
@@ -157,7 +161,7 @@ class WateringController:
 
     def _should_auto_water(self):
         with self._lock:
-            if self._error or self._moisture is None:
+            if self._error or self._moisture is None or self._too_wet():
                 return False
             if self._remaining(config.SOAK_SECONDS) > 0:
                 return False  # 等水滲透後再判斷
@@ -192,6 +196,9 @@ class WateringController:
             with self._lock:
                 self._pumping = False
                 self._last_watered = self._clock()
+
+    def _too_wet(self):
+        return self._moisture is not None and self._moisture >= config.WET_LIMIT
 
     def _remaining(self, duration):
         """距離上次澆水滿 duration 秒還剩幾秒。"""

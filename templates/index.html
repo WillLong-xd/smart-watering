@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智慧植物自動澆水系統</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f2f5ef; color: #1f2b22; font: 16px/1.5 system-ui, "Microsoft JhengHei", sans-serif; }
+  main { max-width: 440px; margin: 0 auto; padding: 20px 16px; }
+  h1 { font-size: 1.25rem; margin: 0 0 16px; }
+  h2 { font-size: 1rem; margin: 0 0 8px; }
+  section { background: #fff; border: 1px solid #d9e0d5; border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+  .sim { font-size: .8rem; font-weight: normal; background: #e8e3cf; padding: 2px 8px; border-radius: 4px; }
+  .value { font-size: 3.25rem; font-weight: 700; line-height: 1.1; }
+  .bar { position: relative; height: 12px; background: #e3e8df; border-radius: 6px; margin: 12px 0 6px; }
+  .fill { height: 100%; width: 0; background: #2f7d4f; border-radius: 6px; transition: width .4s; }
+  .fill.dry { background: #b8651b; }
+  .mark { position: absolute; top: -4px; width: 2px; height: 20px; background: #1f2b22; }
+  .muted { color: #59665c; font-size: .875rem; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
+  .alert { background: #fbe9e4; border-color: #d9a393; color: #7c2712; }
+  button { width: 100%; min-height: 48px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible { outline: 3px solid #7fa6d6; outline-offset: 2px; }
+  #water { background: #2f7d4f; color: #fff; }
+  #stop { background: #a5331b; color: #fff; margin-top: 10px; }
+  #auto { width: auto; min-height: 44px; padding: 0 16px; background: #e3e8df; color: inherit; }
+  #message { min-height: 1.5em; margin: 10px 0 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 4px 0; }
+  li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>智慧植物自動澆水系統 {% if simulate %}<span class="sim">模擬資料</span>{% endif %}</h1>
+
+  <section id="alert" class="alert" role="alert" hidden></section>
+
+  <section>
+    <h2>土壤濕度</h2>
+    <div class="value" id="moisture">--</div>
+    <div class="bar"><div class="fill" id="fill"></div><div class="mark" id="mark"></div></div>
+    <div class="muted" id="detail">連線中…</div>
+  </section>
+
+  <section>
+    <div class="row"><span>水泵</span><strong id="pump">--</strong></div>
+    <div class="row"><span>自動澆水：<strong id="autoState">--</strong></span><button id="auto" disabled>--</button></div>
+    <button id="water" disabled>手動澆水一次</button>
+    <button id="stop">緊急停止</button>
+    <p id="message" class="muted" role="status"></p>
+  </section>
+
+  <section>
+    <h2>最近紀錄</h2>
+    <ul id="events"></ul>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = null;
+
+function render(s) {
+  state = s;
+  const known = s.moisture !== null;
+  $("moisture").textContent = known ? s.moisture + "%" : "--";
+  $("fill").style.width = (known ? s.moisture : 0) + "%";
+  $("fill").classList.toggle("dry", known && s.moisture < s.threshold);
+  $("mark").style.left = s.threshold + "%";
+  $("detail").textContent = `低於 ${s.threshold}% 時澆水｜ADC 原始值 ${s.raw ?? "--"}`;
+
+  $("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止（等待滲透 ${s.soak_remaining} 秒）` : "停止";
+  $("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
+  $("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
+  $("auto").disabled = false;
+  $("water").disabled = s.pumping;
+
+  const alerts = [];
+  if (!s.calibrated) alerts.push("感測器尚未校正，自動澆水停用。請執行 calibrate.py。");
+  if (s.error) alerts.push(s.error);
+  if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
+  showAlert(alerts.join(" "));
+
+  $("events").replaceChildren(...(s.events.length ? s.events : [{time: "", text: "尚無紀錄"}]).map(e => {
+    const li = document.createElement("li"), t = document.createElement("time");
+    t.textContent = e.time;
+    li.append(t, e.text);
+    return li;
+  }));
+}
+
+function showAlert(text) {
+  if ($("alert").textContent !== text) $("alert").textContent = text;
+  $("alert").hidden = !text;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
+    if (!r.ok) throw new Error();
+    render(await r.json());
+  } catch {
+    showAlert("無法連線到澆水系統，畫面上的資料可能不是最新的。");
+    $("water").disabled = $("auto").disabled = true;
+  }
+}
+
+async function send(path, body) {
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body ?? {}),
+    });
+    $("message").textContent = (await r.json()).message;
+  } catch {
+    $("message").textContent = "指令沒有送出，請檢查網路連線。";
+  }
+  refresh();
+}
+
+$("water").onclick = () => send("/api/water");
+$("stop").onclick = () => send("/api/stop");
+$("auto").onclick = () => send("/api/auto", {enabled: state.locked || !state.auto});
+
+(async function poll() {
+  await refresh();
+  setTimeout(poll, 1000);
+})();
+</script>
+</body>
+</html>

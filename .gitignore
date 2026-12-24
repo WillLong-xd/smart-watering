@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.venv/
+# 每盆土的校正值不同，不上傳
+calibration.json

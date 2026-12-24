@@ -2,10 +2,10 @@
 
 # ---- 硬體腳位 ----
 # 每盆植物一組：channel = MCP3008 通道，pump_pin = 水泵模組 TRIG 的 GPIO（BCM 編號）
-# 有接第二組感測器與水泵時，把第二行開頭的 # 刪掉即可。
+# 只接一組時，在「植物 2」那行最前面加上 # 即可停用。
 POTS = [
     {"name": "植物 1", "channel": 0, "pump_pin": 17},    # CH0，實體腳位 11
-    # {"name": "植物 2", "channel": 1, "pump_pin": 27},  # CH1，實體腳位 13
+    {"name": "植物 2", "channel": 1, "pump_pin": 27},    # CH1，實體腳位 13
 ]
 PUMP_ACTIVE_HIGH = True    # HW-517：High = 水泵開，Low = 水泵關
 SPI_BUS = 0

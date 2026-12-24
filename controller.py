@@ -50,9 +50,9 @@ class WateringController:
                 return False, "水泵正在運作中"
             if self._too_wet():
                 return False, f"濕度已達 {config.WET_LIMIT}% 上限，無法澆水"
-            wait = self._remaining(config.MANUAL_COOLDOWN)
+            wait = self._remaining(config.SOAK_SECONDS)
             if wait > 0:
-                return False, f"剛澆過水，請等待 {wait} 秒"
+                return False, f"等待水分滲透，請 {wait} 秒後再澆水"
             self._manual_pending = True
         self._wake.set()
         return True, "已開始手動澆水"

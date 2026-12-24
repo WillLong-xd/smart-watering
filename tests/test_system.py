@@ -98,14 +98,15 @@ class ControllerTest(unittest.TestCase):
         self.tick(config.READ_INTERVAL)
         self.assertEqual(len(self.pump.runs), config.MAX_AUTO_TRIES + 1)
 
-    def test_manual_watering_and_cooldown(self):
+    def test_manual_watering_waits_for_soak(self):
         self.make(80)
         self.assertTrue(self.c.request_manual()[0])
         self.assertFalse(self.c.request_manual()[0])
         self.c.step()
         self.assertEqual(self.pump.runs, [config.MANUAL_SECONDS])
+        self.now += config.SOAK_SECONDS - 5
         self.assertFalse(self.c.request_manual()[0])
-        self.now += config.MANUAL_COOLDOWN
+        self.now += 5
         self.assertTrue(self.c.request_manual()[0])
 
     def test_cannot_water_at_or_above_wet_limit(self):

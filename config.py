@@ -25,8 +25,7 @@ WET_LIMIT = 85             # 濕度達到此百分比就不能再澆水（手動
 AUTO_SECONDS = 3           # 自動澆水每次秒數
 MANUAL_SECONDS = 3         # 手動澆水每次秒數
 MAX_PUMP_SECONDS = 5       # 單次抽水絕對上限，任何情況都不會超過
-SOAK_SECONDS = 60          # 澆水後等待滲透的秒數，期間不會自動澆水
-MANUAL_COOLDOWN = 15       # 兩次澆水之間，手動按鈕的最短間隔秒數
+SOAK_SECONDS = 60          # 澆水後等待滲透的秒數，期間自動與手動都不能澆水
 MAX_AUTO_TRIES = 3         # 連續自動澆水幾次後土壤仍過乾，就鎖定自動澆水
 
 # ---- 模擬模式（--simulate）----

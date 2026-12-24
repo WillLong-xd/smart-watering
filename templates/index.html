@@ -44,7 +44,6 @@
     .multi .pot { padding: 12px 10px; }
     .multi .value { font-size: 2.1rem; }
     .multi .row { flex-direction: column; align-items: stretch; gap: 4px; }
-    .multi .pump { min-height: 3em; white-space: pre-line; }
     .multi .auto { width: 100%; }
     .multi .pot li time { display: block; }
   }
@@ -91,6 +90,8 @@ function setAlert(el, text) {
   el.hidden = !text;
 }
 
+const canWater = s => !s.pumping && !s.too_wet && !s.soak_remaining;
+
 function render(pot, s) {
   const q = name => pot.querySelector("." + name);
   const known = s.moisture !== null;
@@ -101,12 +102,12 @@ function render(pot, s) {
   q("limit").style.left = s.wet_limit + "%";
   q("detail").textContent = `低於 ${s.threshold}% 自動澆水\n${s.wet_limit}% 以上無法澆水\nADC 原始值 ${s.raw ?? "--"}`;
 
-  q("pump").textContent = s.pumping ? "運作中" : s.soak_remaining ? `停止\n（等待滲透 ${s.soak_remaining} 秒）` : "停止";
+  q("pump").textContent = s.pumping ? "運作中" : "停止";
   q("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
   q("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
   q("auto").disabled = false;
-  q("water").disabled = s.pumping || s.too_wet;
-  q("water").textContent = s.too_wet ? "濕度已達上限" : "手動澆水一次";
+  q("water").disabled = !canWater(s);
+  q("water").textContent = s.too_wet ? "濕度已達上限" : s.soak_remaining && !s.pumping ? `等待滲透 ${s.soak_remaining} 秒` : "手動澆水一次";
 
   const alerts = [];
   if (!s.calibrated) alerts.push("感測器尚未校正，自動澆水停用。請執行 calibrate.py。");
@@ -127,7 +128,7 @@ async function refresh() {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
     (await r.json()).forEach((s, i) => render(pots[i], states[i] = s));
-    if ($("waterAll")) $("waterAll").disabled = states.every(s => s.pumping || s.too_wet);
+    if ($("waterAll")) $("waterAll").disabled = !states.some(canWater);
     $("offline").hidden = true;
   } catch {
     $("offline").hidden = false;

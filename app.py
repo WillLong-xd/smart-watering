@@ -71,7 +71,6 @@ def build_controllers(simulate):
         # 縮短等待時間，方便展示完整流程
         config.READ_INTERVAL = 1
         config.SOAK_SECONDS = 10
-        config.MANUAL_COOLDOWN = 5
         rates = config.SIM_DRY_RATES
         soils = [SimulatedSoil(rates[i % len(rates)]) for i in range(len(config.POTS))]
         return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=p["name"])

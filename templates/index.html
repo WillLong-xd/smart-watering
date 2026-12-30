@@ -78,7 +78,7 @@
      整頁至少和螢幕一樣高，照片吃掉剩下的空間，所以大小螢幕都盡量不用捲動。
      字放大、出現警告或回答很長時，頁面會自然變長，不會切掉內容。 */
   main { display: flex; flex-direction: column; gap: 8px; min-height: 100vh; min-height: 100dvh; max-width: 1600px; margin: 0 auto; padding: 8px 10px; }
-  header { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; align-items: center; }
+  header { display: grid; grid-template-columns: auto minmax(144px, 1fr); grid-auto-flow: dense; gap: 4px 10px; align-items: center; }  /* dense：聲音說明出現時，緊急停止仍留在第一列 */
   h1, #waterAll, #soundNote { grid-column: 1 / -1; }
   .soundBox { display: contents; }
   #soundNote { margin: 0; }
@@ -118,6 +118,7 @@
   /* 兩盆：每張卡片由上往下排 */
   .multi .pot { grid-template: "title" auto "picture" minmax(auto, 1fr) "reading" auto "rows" auto "actions" auto / minmax(0, 1fr); }
   @media (max-width: 599px) {
+    .sound { gap: 6px; font-size: .875rem; }  /* 讓說明文字在手機上排成一行 */
     .multi .value { font-size: 2rem; }
     .multi .reading { align-self: start; }
     .multi .title > div, .multi .rename { flex: 0 0 100%; }

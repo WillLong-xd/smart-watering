@@ -7,58 +7,34 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #f2f5ef; color: #1f2b22; font: 16px/1.5 system-ui, "Microsoft JhengHei", sans-serif; }
-  main { max-width: 440px; margin: 0 auto; padding: 20px 16px; }
-  h1 { font-size: 1.25rem; margin: 0 0 16px; }
+  h1 { font-size: 1.125rem; line-height: 1.3; margin: 0; }
   h2 { font-size: 1rem; margin: 0 0 8px; }
-  section { background: #fff; border: 1px solid #d9e0d5; border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+  section { background: #fff; border: 1px solid #d9e0d5; border-radius: 10px; padding: 10px; }
   .sim { font-size: .8rem; font-weight: normal; background: #e8e3cf; padding: 2px 8px; border-radius: 4px; }
-  .value { font-size: 3.25rem; font-weight: 700; line-height: 1.1; }
+  .value { font-size: 2.5rem; font-weight: 700; line-height: 1.1; }
   .detail { white-space: pre-line; }
-  .bar { position: relative; height: 12px; background: #e3e8df; border-radius: 6px; margin: 12px 0 6px; }
+  .bar { position: relative; height: 12px; background: #e3e8df; border-radius: 6px; margin: 8px 0 6px; }
   .fill { height: 100%; width: 0; background: #2f7d4f; border-radius: 6px; transition: width .4s; }
   .fill.dry { background: #b8651b; }
   .mark { position: absolute; top: -4px; width: 2px; height: 20px; background: #1f2b22; }
   .muted { color: #59665c; font-size: .875rem; }
-  .row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; }
   .alert { background: #fbe9e4; border-color: #d9a393; color: #7c2712; }
-  button { width: 100%; min-height: 48px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  button { width: 100%; min-height: 44px; padding: 0 8px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
   button:focus-visible { outline: 3px solid #7fa6d6; outline-offset: 2px; }
   .water, .calNext { background: #2f7d4f; color: #fff; }
-  #stop { background: #a5331b; color: #fff; margin-bottom: 12px; }
+  #stop { background: #a5331b; color: #fff; }
   .plain { background: #e3e8df; color: inherit; }
-  .calibrate { margin-top: 8px; }
-  .cal { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; padding: 12px; margin-top: 8px; }
+  .cal { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; padding: 12px; }
   .cal p { margin: 0 0 10px; }
   .cal button + button { margin-top: 8px; }
   .calError { color: #7c2712; }
-  .auto { width: auto; min-height: 44px; padding: 0 16px; background: #e3e8df; color: inherit; }
-  /* 訊息在卡片上方，預留兩行空間並靠下對齊，出現或消失時版面不會跳動 */
-  .message { display: flex; align-items: flex-end; min-height: 3em; margin: 0 0 6px; }
-  .col { display: flex; flex-direction: column; }
-  .col .pot { flex: 1; }
+  .auto { width: auto; flex: none; padding: 0 14px; background: #e3e8df; color: inherit; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 4px 0; }
   #recordList { margin-bottom: 12px; }
   li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
-  .note { border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; }
-  .pots { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
-  main.multi { max-width: 760px; }
-  #waterAll { margin-bottom: 12px; }
-  /* 手機寬度：兩盆仍然左右並排，縮小字級並讓較長的內容換行 */
-  @media (max-width: 600px) {
-    .multi { padding: 16px 10px; }
-    .multi .pots { gap: 8px; }
-    .multi .pot { padding: 12px 10px; }
-    .multi .value { font-size: 2.1rem; }
-    .multi .row { flex-direction: column; align-items: stretch; gap: 4px; }
-    .multi .auto { width: 100%; }
-    .multi .title { flex-wrap: wrap; }
-  }
-  /* 照片依原本的比例完整顯示；太高時縮小，兩側留底色 */
-  .photo { display: block; width: 100%; max-height: 60vh; object-fit: contain; background: #e3e8df; border-radius: 8px; margin-bottom: 12px; }
-  .shoot, .identify, .showEvents { margin-top: 8px; }
-  .showCare { margin-bottom: 12px; }
+  .note { border-radius: 8px; padding: 8px 10px; margin: 0; }
   fieldset { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; margin: 0 0 12px; padding: 12px; }
   legend { font-weight: 600; padding: 0 4px; }
   fieldset p { margin: 0 0 8px; }
@@ -69,29 +45,23 @@
   #careList { margin: 0 0 12px; }
   #careList dt { font-weight: 600; }
   #careList dd { margin: 0 0 10px; }
-  .title { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-  .title h2 { margin: 0; overflow-wrap: anywhere; }
-  .rename { width: auto; flex: none; min-height: 44px; padding: 0 12px; font-size: .875rem; }
-  .species { margin: -6px 0 8px; }
-  .species i { color: #59665c; }
   #identifyResult { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; }
   #resultName { display: block; font-size: 1.25rem; }
   #manual { border-top: 1px solid #d9e0d5; margin: 14px 0 8px; padding-top: 12px; }
   #manual input, #renameForm input { width: 100%; min-height: 48px; margin: 6px 0 8px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
-  .soundBox { margin-bottom: 8px; }
-  .soundBox p { margin: 0; }
-  .pot #ask { border-top: 1px solid #d9e0d5; margin-top: 16px; padding: 14px 0 6px; }
-  .multi #ask { margin: 0; }
+  #ask { border-top: 1px solid #d9e0d5; padding-top: 4px; }
+  .multi #ask { border: 0; padding: 0; }
   #ask label { font-weight: 600; }
-  #ask form { display: flex; gap: 8px; margin: 8px 0; }
-  #askText { flex: 1; min-width: 0; min-height: 48px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
+  #ask form { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+  #askText { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
   #askSend { width: auto; flex: none; padding: 0 20px; }
-  #askPot { width: 100%; min-height: 48px; margin-top: 8px; padding: 0 8px; border: 1px solid #8b988e; border-radius: 8px; background: #fff; font: inherit; }
-  #ask p { margin: 0; }
-  #ask #answerBox { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; margin-top: 10px; }
+  #askPot { flex: 0 0 100%; min-height: 48px; padding: 0 8px; border: 1px solid #8b988e; border-radius: 8px; background: #fff; font: inherit; }
+  #ask p { margin: 0; line-height: 1.35; }
+  #ask #answerBox { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 8px 12px; max-height: 40dvh; overflow-y: auto; }
+  .hint:has(+ #answerBox:not([hidden])) { display: none; }  /* 有回答時，把位置讓給回答 */
   #answer { display: block; font-size: 1.125rem; overflow-wrap: anywhere; }
   #question { overflow-wrap: anywhere; }
-  .sound { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+  .sound { display: flex; align-items: center; gap: 10px; min-height: 44px; line-height: 1.3; cursor: pointer; }
   .sound input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: #2f7d4f; }
   dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 0; border-radius: 12px; padding: 16px; color: inherit; }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
@@ -103,6 +73,124 @@
   .view.whole img { height: auto; max-height: 50vh; }
   .view p { position: absolute; inset: 0; margin: 0; padding: 16px; display: grid; place-items: center; text-align: center; color: #fff; }
   .primary { background: #2f7d4f; color: #fff; }
+
+  /* ---- 排版 ----
+     整頁至少和螢幕一樣高，照片吃掉剩下的空間，所以大小螢幕都盡量不用捲動。
+     字放大、出現警告或回答很長時，頁面會自然變長，不會切掉內容。 */
+  main { display: flex; flex-direction: column; gap: 8px; min-height: 100vh; min-height: 100dvh; max-width: 1600px; margin: 0 auto; padding: 8px 10px; }
+  header { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; align-items: center; }
+  h1, #waterAll, #soundNote { grid-column: 1 / -1; }
+  .soundBox { display: contents; }
+  #soundNote { margin: 0; }
+  .pots { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+  .col { position: relative; display: grid; }
+  /* 操作訊息蓋在卡片最上緣幾秒，不預留空間，版面也不會跳動 */
+  .message { position: absolute; z-index: 1; inset: 0 0 auto; margin: 0; border-radius: 10px; background: #1f2b22; color: #fff; text-align: center; pointer-events: none; }
+  .message:not(:empty) { padding: 12px; }
+  .pot { min-width: 0; display: grid; gap: 8px; }
+  .title { grid-area: title; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
+  .title > div { flex: 1; min-width: 0; }
+  .title h2 { margin: 0; line-height: 1.3; overflow-wrap: anywhere; }
+  .rename { width: auto; flex: none; padding: 0 12px; font-size: .875rem; }
+  .species { margin: 0; font-size: .875rem; line-height: 1.3; overflow-wrap: anywhere; }
+  .species i { color: #59665c; }
+  .note { flex: 0 0 100%; font-size: .9375rem; line-height: 1.4; }
+  .picture { grid-area: picture; position: relative; min-height: 120px; background: #e3e8df; border-radius: 8px; overflow: hidden; }
+  /* 照片依原本的比例完整顯示，不裁切，空白處留底色 */
+  .photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .noPhoto { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; }
+  .photo:not([hidden]) + .noPhoto { display: none; }
+  .reading { grid-area: reading; align-self: center; min-width: 0; }
+  .rows { grid-area: rows; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 8px; font-size: .9375rem; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row:first-child { gap: 0; }
+  .row:last-child { margin-left: auto; }
+  .actions { grid-area: actions; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .actions button { font-size: .9375rem; line-height: 1.3; }
+  .water:has(+ .calibrate[hidden]), .showCare[hidden] + .showEvents { grid-column: 1 / -1; }
+  .cal { grid-column: 1 / -1; order: -1; }  /* 校正步驟排在按鈕最前面，不用往下找 */
+  .pot #ask { grid-area: ask; }
+
+  /* 手機（基本排版）：照片和濕度左右並排，按鈕兩欄 */
+  .info, .controls { display: contents; }
+  main:not(.multi) .pot { grid-template: "title title" auto "picture reading" minmax(auto, 1fr) "rows rows" auto "actions actions" auto "ask ask" auto / 1fr 1fr; }
+
+  /* 兩盆：每張卡片由上往下排 */
+  .multi .pot { grid-template: "title" auto "picture" minmax(auto, 1fr) "reading" auto "rows" auto "actions" auto / minmax(0, 1fr); }
+  @media (max-width: 599px) {
+    .multi .value { font-size: 2rem; }
+    .multi .reading { align-self: start; }
+    .multi .title > div, .multi .rename { flex: 0 0 100%; }
+    .multi .actions { grid-template-columns: 1fr; }
+    .multi .rows, .multi .rows .row:last-child { flex-direction: column; align-items: stretch; }
+    .multi .auto { width: 100%; }
+    .multi .row:last-child { margin: 0; }
+  }
+
+  /* 平板與電腦：標題、聲音、緊急停止排成一列 */
+  @media (min-width: 600px) {
+    main { gap: 12px; padding: 12px 16px; }
+    header { grid-template-columns: 1fr auto minmax(200px, 24%); gap: 4px 20px; }
+    h1 { grid-column: auto; }
+    #askPot { flex: 0 0 30%; }
+    .pots { gap: 12px; }
+    section { padding: 14px; }
+  }
+
+  /* 平板：上半部是大照片，下半部左邊看狀態、右邊操作 */
+  @media (min-width: 600px) and (min-height: 501px) {
+    button, #askText { min-height: 48px; }
+    .value { font-size: 3.5rem; }
+    main:not(.multi) .pot { gap: 12px 20px; grid-template: "title title" auto "picture picture" minmax(200px, 1fr) "reading actions" auto "rows actions" auto "ask ask" auto / 1fr 1fr; }
+    main:not(.multi) .reading { align-self: start; }
+  }
+  /* 平板橫放：高度較少，照片改放左邊，按鈕改成三欄 */
+  @media (min-width: 600px) and (min-height: 501px) and (orientation: landscape) {
+    main:not(.multi) .pot { grid-template: "title title" auto "picture reading" minmax(auto, 1fr) "picture rows" auto "actions actions" auto "ask ask" auto / 1fr 1fr; }
+    main:not(.multi) .reading { align-self: center; }
+    main:not(.multi) .actions { grid-template-columns: repeat(3, 1fr); }
+    main:not(.multi) .showCare[hidden] + .showEvents { grid-column: span 2; }
+  }
+
+  /* 電腦：三欄，照片、狀態、操作。手機橫放高度很少，也用這個排法 */
+  @media (min-width: 1200px), (min-width: 600px) and (max-height: 500px) {
+    main:not(.multi) .pot { grid-template: "picture info controls" minmax(0, 1fr) / 1.3fr 1fr 1.1fr; gap: 0 24px; }
+    main:not(.multi) :is(.info, .controls) { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    main:not(.multi) .info { grid-area: info; }
+    main:not(.multi) .controls { grid-area: controls; }
+    main:not(.multi) .reading { align-self: auto; }
+    main:not(.multi) .rows { flex-direction: column; align-items: stretch; }
+    main:not(.multi) .row:last-child { margin: 0; }
+    main:not(.multi) .actions { grid-template-columns: 1fr 1fr; }
+    main:not(.multi) .row { justify-content: space-between; min-height: 48px; }
+  }
+  @media (min-width: 1200px) and (min-height: 501px) {
+    main { padding: 16px 24px; }
+    h1 { font-size: 1.375rem; }
+    .title h2 { font-size: 1.375rem; }
+    main:not(.multi) .value { font-size: 5rem; }
+    main:not(.multi) :is(.info, .controls) { gap: 16px; }
+    main:not(.multi) .reading { margin: auto 0; }
+    main:not(.multi) .actions { flex: 1; grid-auto-rows: minmax(auto, 88px); }
+    .multi header { grid-template-columns: 1fr auto 200px 240px; }
+    .multi #waterAll { grid-column: auto; order: 1; }
+    .multi #stop { order: 2; }
+    .multi .pot { gap: 10px 20px; grid-template: "title title" auto "picture reading" minmax(auto, 1fr) "picture rows" auto "actions actions" auto / 1fr 1fr; }
+    .multi .actions { grid-template-columns: repeat(3, 1fr); }
+    .multi .showCare[hidden] + .showEvents { grid-column: span 2; }
+  }
+  /* 螢幕很高時卡片不再跟著拉長，內容才不會太分散 */
+  @media (min-width: 1200px) and (min-height: 900px) {
+    main:not(.multi) .pots { flex: none; min-height: 720px; }
+  }
+  /* 手機橫放：再壓縮一點 */
+  @media (min-width: 600px) and (max-height: 500px) {
+    main { gap: 6px; padding: 6px 10px; }
+    section { padding: 8px; }
+    main:not(.multi) .pot { gap: 0 12px; }
+    main:not(.multi) :is(.info, .controls) { gap: 6px; }
+    main:not(.multi) .row { min-height: 0; }
+  }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -111,60 +199,75 @@
 {% macro ask_box() %}
   <div id="ask">
     <label for="askText">還需要其他功能，請由文字輸入</label>
-    {% if plants|length > 1 %}
-    <select id="askPot" aria-label="要對哪一盆操作">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
-    {% endif %}
     <form id="askForm">
+      {% if plants|length > 1 %}
+      <select id="askPot" aria-label="要對哪一盆操作">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
+      {% endif %}
       <input id="askText" maxlength="{{ max_ask }}" placeholder="例如：現在濕度多少" autocomplete="off" enterkeyhint="send" required>
       <button id="askSend" class="primary">送出</button>
     </form>
-    <p class="muted">可以輸入「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
+    <p class="muted hint">可以輸入「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
     <p id="answerBox" role="status" hidden><span id="question" class="muted"></span><strong id="answer"></strong></p>
   </div>
 {% endmacro %}
 <main{% if plants|length > 1 %} class="multi"{% endif %}>
+  <header>
   <h1>智慧植物自動澆水系統 {% if simulate %}<span class="sim">模擬資料</span>{% endif %}</h1>
-
-  <section id="offline" class="alert" role="alert" hidden>無法連線到澆水系統，畫面上的資料可能不是最新的。</section>
-
-  <button id="stop">緊急停止所有水泵</button>
-  {% if plants|length > 1 %}
-  <button id="waterAll" class="water" disabled>全部澆水一次</button>
-  {% endif %}
-
   <div class="soundBox">
     <label class="sound"><input id="sound" type="checkbox"><span>唸出操作結果與異常提醒</span></label>
     <p id="soundNote" class="muted" hidden></p>
   </div>
+  <button id="stop">緊急停止所有水泵</button>
+  {% if plants|length > 1 %}
+  <button id="waterAll" class="water" disabled>全部澆水一次</button>
+  {% endif %}
+  </header>
+
+  <section id="offline" class="alert" role="alert" hidden>無法連線到澆水系統，畫面上的資料可能不是最新的。</section>
 
   <div class="pots">
   {% for plant in plants %}
   <div class="col">
   <p class="muted message" role="status"></p>
   <section class="pot">
-    <img class="photo" alt="{{ plant.name }}的照片"{% if plant.has_photo %} src="/api/pots/{{ loop.index }}/photo"{% else %} hidden{% endif %}>
-    <div class="title"><h2>{{ plant.name }}</h2><button class="rename plain">修改名稱</button></div>
-    <p class="species"{% if not plant.species %} hidden{% endif %}><span>{{ plant.species.name if plant.species and plant.species.name != plant.name }}</span> <i>{{ plant.species.scientific_name if plant.species }}</i></p>
-    <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議與澆水設定</button>
-    <p class="alert note" role="alert" hidden></p>
-    <div class="value">--</div>
-    <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
-    <div class="muted detail">連線中…</div>
-    <div class="row"><span>水泵</span><strong class="pump">--</strong></div>
-    <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
-    <button class="water" disabled>手動澆水一次</button>
-    <button class="calibrate plain" disabled>校正感測器</button>
-    <button class="shoot plain">{{ "更換植物照片" if plant.has_photo else "拍攝或匯入照片" }}</button>
-    <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
-    <div class="cal" hidden>
-      <strong class="calTitle"></strong>
-      <p class="calText"></p>
-      <p class="calError" role="alert" hidden></p>
-      <button class="calNext"></button>
-      <button class="calCancel plain">取消校正</button>
+    <div class="picture">
+      <img class="photo" alt="{{ plant.name }}的照片"{% if plant.has_photo %} src="/api/pots/{{ loop.index }}/photo"{% else %} hidden{% endif %}>
+      <p class="noPhoto muted">還沒有照片</p>
+    </div>
+    <div class="info">
+      <div class="title">
+        <div><h2>{{ plant.name }}</h2><p class="species"{% if not plant.species %} hidden{% endif %}><span>{{ plant.species.name if plant.species and plant.species.name != plant.name }}</span> <i>{{ plant.species.scientific_name if plant.species }}</i></p></div>
+        <button class="rename plain">修改名稱</button>
+        <p class="alert note" role="alert" hidden></p>
+      </div>
+      <div class="reading">
+        <div class="value">--</div>
+        <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
+        <div class="muted detail">連線中…</div>
+      </div>
+      <div class="rows">
+        <div class="row"><span>水泵：</span><strong class="pump">--</strong></div>
+        <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
+      </div>
+    </div>
+    <div class="controls">
+    <div class="actions">
+      <button class="water" disabled>手動澆水一次</button>
+      <button class="calibrate plain" disabled>校正感測器</button>
+      <button class="shoot plain">{{ "更換植物照片" if plant.has_photo else "拍攝或匯入照片" }}</button>
+      <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
+      <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議與澆水設定</button>
+      <button class="showEvents plain">最近紀錄</button>
+      <div class="cal" hidden>
+        <strong class="calTitle"></strong>
+        <p class="calText"></p>
+        <p class="calError" role="alert" hidden></p>
+        <button class="calNext"></button>
+        <button class="calCancel plain">取消校正</button>
+      </div>
     </div>
     {% if plants|length == 1 %}{{ ask_box() }}{% endif %}
-    <button class="showEvents plain">最近紀錄</button>
+    </div>
   </section>
   </div>
   {% endfor %}
@@ -314,7 +417,7 @@ function render(pot, s) {
   renderCalibration(q, s);
 
   const alerts = [];
-  if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
+  if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按「校正感測器」。");
   if (s.waiting && s.auto && !s.calibration) {
     const next = plants[pots.indexOf(pot)] ? "「照料建議與澆水設定」，選好後按「完成設定」" : `「${q("photo").hidden ? "拍攝或匯入照片" : "辨識植物"}」繼續設定`;
     alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按${next}；不想設定可按「略過設定」。`);
@@ -489,6 +592,7 @@ function showAnswer(question, text) {
   $("question").textContent = `你輸入：${question}`;
   $("answer").textContent = text;
   $("answerBox").hidden = false;
+  $("answerBox").scrollIntoView({block: "nearest"});
 }
 
 // 等待回答時仍可再送出下一句，所以隨時都能說「停止澆水」

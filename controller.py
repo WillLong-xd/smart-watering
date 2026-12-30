@@ -188,6 +188,7 @@ class WateringController:
                     "error": self._cal["error"],
                 },
                 "error": self._error,
+                "fault": self._good_reads < config.RECOVERY_READS,  # 異常後到恢復穩定前都算
                 "soak_remaining": self._remaining(config.SOAK_SECONDS),
                 "events": list(self._events),
             }

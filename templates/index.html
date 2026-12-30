@@ -63,6 +63,7 @@
   fieldset p { margin: 0 0 8px; }
   fieldset label { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; }
   fieldset input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: #2f7d4f; }
+  summary { cursor: pointer; padding: 8px 0; }
   .tag { background: #2f7d4f; color: #fff; font-size: .75rem; padding: 2px 8px; border-radius: 4px; margin-left: 6px; }
   #careList { margin: 0 0 12px; }
   #careList dt { font-weight: 600; }
@@ -179,12 +180,16 @@
   <fieldset id="profiles">
     <legend>澆水設定</legend>
     <p id="profileReason"></p>
+    <p id="sources" class="muted"></p>
+    <label id="aiProfile"><input type="radio" name="profile" value="ai"><span><strong>依這株植物</strong><span class="tag">建議</span><br><span id="aiLimits" class="muted"></span></span></label>
+    <details id="fixedProfiles"><summary>改用固定的設定</summary>
     {% for key, title, text in [
       ("dry", "偏乾", "等土很乾才澆，適合怕爛根的植物"),
       ("normal", "一般", "土有點乾就澆，不確定時選這個"),
       ("moist", "偏濕", "讓土保持微濕，適合不耐乾的植物")] %}
-    <label><input type="radio" name="profile" value="{{ key }}"><span><strong>{{ title }}</strong><span class="tag" hidden>建議</span><br><span class="muted">{{ text }}。低於 {{ profiles[key][0] }}% 自動澆水，到 {{ profiles[key][1] }}% 就不再澆。</span></span></label>
+    <label><input type="radio" name="profile" value="{{ key }}"><span><strong>{{ title }}</strong><br><span class="muted">{{ text }}。低於 {{ profiles[key][0] }}% 自動澆水，到 {{ profiles[key][1] }}% 就不再澆。</span></span></label>
     {% endfor %}
+    </details>
   </fieldset>
   <button id="finishSetup" class="primary"></button>
   <button id="fetchCare" class="plain">重新取得建議</button>
@@ -554,13 +559,27 @@ function showCare(text) {
     dd.textContent = data[key];
     return [dt, dd];
   }));
-  // 預先選好：確認過的設定優先，其次是 AI 的推薦，都沒有就用一般
-  const selected = plants[advice.pot].profile ?? data?.moisture ?? "normal";
-  document.querySelectorAll("#profiles input").forEach(input => {
-    input.checked = input.value === selected;
-    input.closest("label").querySelector(".tag").hidden = input.value !== data?.moisture;
-  });
-  $("profileReason").textContent = data?.moisture ? `已標出建議的選項：${data.moisture_reason}` : "目前沒有 AI 的建議。不確定的話，選「一般」就好。";
+  // 預先選好：確認過的設定優先，其次是 AI 訂的數字，都沒有就用一般
+  const limits = data?.limits, confirmed = plants[advice.pot].profile;
+  const selected = confirmed && (confirmed !== "ai" || limits) ? confirmed : limits ? "ai" : "normal";
+  document.querySelectorAll("#profiles input").forEach(input => input.checked = input.value === selected);
+  $("aiProfile").hidden = !limits;
+  $("fixedProfiles").open = selected !== "ai";
+  $("aiLimits").textContent = limits ? `低於 ${limits.low}% 自動澆水，到 ${limits.high}% 就不再澆。` : "";
+  $("profileReason").textContent = limits ? limits.reason : "目前沒有 AI 訂的數字。不確定的話，選「一般」就好。";
+  $("sources").replaceChildren();
+  if (limits) {
+    $("sources").append(limits.sources.length ? "參考維基百科：" : "維基百科沒有可用的種植資料，數字是 AI 依一般知識推估的。");
+    limits.sources.forEach((source, n) => {
+      const a = document.createElement("a");
+      a.href = source.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = source.title;
+      $("sources").append(n ? "、" : "", a);
+    });
+    if (limits.sources.length) $("sources").append("。百科不會寫濕度百分比，數字是 AI 依資料推估的。");
+  }
   $("finishSetup").textContent = waiting ? "完成設定，開始自動澆水" : "套用澆水設定";
   $("fetchCare").hidden = !canIdentify;
   $("fetchCare").textContent = data ? "重新取得建議" : "再試一次";
@@ -574,7 +593,7 @@ function careBusy(busy) {
 
 async function fetchCare() {
   const run = ++advice.run, i = advice.pot;
-  showCare("正在整理照料建議，大約需要幾秒到一分鐘…");
+  showCare("正在查植物百科並整理建議，大約需要幾秒到一分鐘…");
   careBusy(true);
   const data = await post(`/api/pots/${i + 1}/care`, {});
   if (run !== advice.run) return;  // 等待時已關閉視窗
@@ -586,7 +605,7 @@ function openCare(i) {
   advice.pot = i;
   $("careTitle").textContent = `${plants[i].name}的照料建議`;
   $("care").showModal();
-  if (cares[i]?.moisture || cares[i] && !canIdentify) showCare();
+  if (cares[i] && ("limits" in cares[i] || !canIdentify)) showCare();
   else if (canIdentify) fetchCare();
   else showCare("尚未設定 Gemini 金鑰，無法取得照料建議，其他功能可以照常使用。");
 }

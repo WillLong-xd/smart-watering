@@ -9,6 +9,7 @@ Raspberry Pi 5 + MCP3008 + 土壤濕度感測器 + MOS 模組（HW-517）水泵 
 | `calibrate.py` | 乾土／濕土校正（指令版，備用） | 感測器與馬達 |
 | `camera.py` | USB 攝影機即時畫面、儲存植物照片 | 攝影機 |
 | `plant_id.py` | 用照片辨識植物、提供照料建議、設定 Gemini 金鑰 | 植物辨識 |
+| `plant_wiki.py` | 到維基百科查植物資料 | 植物辨識 |
 | `controller.py` | 自動澆水判斷與安全機制 | Python 控制 |
 | `app.py`、`templates/index.html` | 主程式、API、手機網頁 | Flask 網頁 |
 | `install.sh` | 樹莓派安裝套件、開啟 SPI | 共用 |
@@ -105,7 +106,7 @@ Raspberry Pi 5 注意事項：
    - 用 Google 帳號登入 https://aistudio.google.com/api-keys ，建立並複製一組金鑰。不用綁信用卡，免費額度就夠用。
    - 在樹莓派執行 `python3 plant_id.py`，貼上金鑰再按 Enter，然後重新整理網頁。
 
-   金鑰只存在樹莓派的 `gemini_key.txt`，不會上傳到 GitHub，也請不要傳給別人。按下「開始辨識」時照片會傳給 Google；使用免費版時，Google 可能會用照片改進產品。
+   金鑰只存在樹莓派的 `gemini_key.txt`，不會上傳到 GitHub，也請不要傳給別人。按下「開始辨識」時照片會傳給 Google，取得照料建議時會把植物名稱傳給維基百科與 Google；使用免費版時，Google 可能會用照片改進產品。
 
 之後要更新程式，在 `smart-watering` 資料夾執行 `git pull`。
 
@@ -113,7 +114,11 @@ Raspberry Pi 5 注意事項：
 
 ## 4. 運作流程與安全機制
 
-澆水設定有三種，數字固定寫在 `config.py` 的 `MOISTURE_PROFILES`。AI 只會推薦其中一種，在「照料建議與澆水設定」按確認後才會套用；沒有選擇時使用「一般」。% 是校正後的相對濕度，乾土為 0、濕土為 100。
+濕度的下限與上限由 AI 依植物訂定：程式先到維基百科查這種植物，再請 Gemini 依資料推估數字與原因，在「照料建議與澆水設定」按確認後才會套用。
+
+- % 是校正後的相對濕度，乾土為 0、濕土為 100。百科不會寫這種數字，所以是 AI 推估的，請觀察植物狀況再調整。
+- 程式會把下限限制在 10~55%、上限限制在 50~90%，並至少相差 25%（`config.py` 的 `AI_LOW_RANGE`、`AI_HIGH_RANGE`、`AI_MIN_GAP`）。
+- AI 沒有給出可用的數字，或你想自己決定時，可以改用以下固定設定。沒有選擇時使用「一般」。
 
 | 設定 | 低於多少自動澆水 | 到多少就不再澆 | 適合 |
 |---|---|---|---|

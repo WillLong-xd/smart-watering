@@ -168,7 +168,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存植物名稱：{exc}"), 500
         controller.rename(pot_name(config.POTS[number - 1]))
-        controller.set_profile("normal")  # 換了植物，等使用者確認新的澆水設定
+        controller.set_limits(config.MOISTURE_PROFILES["normal"])  # 換了植物，等使用者確認新的澆水設定
         return jsonify(ok=True, message=f"已設定為{name}", name=name, scientific_name=scientific)
 
     @app.post("/api/pots/<int:number>/name")
@@ -212,16 +212,19 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         controller = pot(number)
         data = request.get_json(silent=True)
         profile = data.get("profile") if isinstance(data, dict) else None
-        if not isinstance(profile, str) or profile not in config.MOISTURE_PROFILES:
-            return jsonify(ok=False, message="請選擇一種澆水設定"), 400
         channel = config.POTS[number - 1]["channel"]
         plant = plant_id.load_plant(channel)
+        # 數字由這裡從儲存的建議取出，網頁只傳選了哪一種
+        limits = plant_id.choose_limits(plant, profile) if isinstance(profile, str) else None
+        if plant and not limits:
+            return jsonify(ok=False, message="請選擇一種澆水設定"), 400
         try:
-            if not plant or not plant_id.update_plant(channel, plant["name"], done=True, profile=profile):
+            if not plant or not plant_id.update_plant(channel, plant["name"], done=True, profile=profile,
+                                                      limits=limits):
                 return jsonify(ok=False, message="請先辨識植物或輸入植物名稱"), 409
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存設定：{exc}"), 500
-        controller.set_profile(profile)
+        controller.set_limits(limits)
         controller.finish_setup()
         auto = controller.status()["auto"]
         return jsonify(ok=True, message="設定完成，自動澆水目前為" + ("開啟" if auto else "關閉"))
@@ -232,7 +235,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
 def setup_options(channel):
     """使用者按下「完成設定」或選擇略過之前，自動澆水要先等待。"""
     done = cam.skip_path(channel).exists() or plant_id.setup_done(channel)
-    return {"waiting": not done, "profile": plant_id.load_profile(channel),
+    return {"waiting": not done, "limits": plant_id.load_limits(channel),
             "skip_setup": functools.partial(cam.skip_setup, channel)}
 
 

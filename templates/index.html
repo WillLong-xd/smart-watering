@@ -39,6 +39,7 @@
   .col .pot { flex: 1; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 4px 0; }
+  #recordList { margin-bottom: 12px; }
   li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
   .note { border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; }
   .pots { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
@@ -53,7 +54,6 @@
     .multi .row { flex-direction: column; align-items: stretch; gap: 4px; }
     .multi .auto { width: 100%; }
     .multi .title { flex-wrap: wrap; }
-    .multi .pot li time { display: block; }
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
   .shoot, .identify, .showEvents { margin-top: 8px; }
@@ -161,8 +161,7 @@
       <button class="calCancel plain">取消校正</button>
     </div>
     {% if plants|length == 1 %}{{ ask_box() }}{% endif %}
-    <button class="showEvents plain" aria-expanded="false" aria-controls="events{{ loop.index }}">顯示最近紀錄</button>
-    <ul class="events" id="events{{ loop.index }}" hidden></ul>
+    <button class="showEvents plain">最近紀錄</button>
   </section>
   </div>
   {% endfor %}
@@ -210,6 +209,12 @@
     <button id="resetName" type="button" class="plain">改回植物名稱</button>
     <button id="closeRename" type="button" class="plain">取消</button>
   </form>
+</dialog>
+
+<dialog id="records" aria-labelledby="recordsTitle">
+  <h2 id="recordsTitle"></h2>
+  <ul id="recordList"></ul>
+  <button id="closeRecords" class="plain">關閉</button>
 </dialog>
 
 <dialog id="care" aria-labelledby="careTitle">
@@ -314,13 +319,6 @@ function render(pot, s) {
   if (s.error) alerts.push(s.error);
   if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
   setAlert(q("note"), alerts.join(" "));
-
-  q("events").replaceChildren(...(s.events.length ? s.events : [{time: "", text: "尚無紀錄"}]).map(e => {
-    const li = document.createElement("li"), t = document.createElement("time");
-    t.textContent = e.time;
-    li.append(t, e.text);
-    return li;
-  }));
 }
 
 let failures = 0;  // 連續幾次沒有連上
@@ -334,6 +332,7 @@ async function refresh() {
       if (states[i]) news.push(...changes(states[i], s));
       render(pots[i], states[i] = s);
     });
+    if ($("records").open) showRecords();  // 開著時繼續更新
     if (news.length) speak(news.map(n => n.text).join(""), news.some(n => n.warning));  // 同時發生的一起唸，才不會互相打斷
     if ($("waterAll")) $("waterAll").disabled = !states.some(canWater);
     $("offline").hidden = true;
@@ -773,6 +772,30 @@ pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => {
   speak($("startIdentify").hidden ? "請輸入植物名稱，或先拍攝或匯入照片。" : "請按開始辨識，或直接輸入植物名稱。");
 });
 
+// ---- 最近紀錄視窗 ----
+let recordPot = 0;
+
+function showRecords() {
+  const events = states[recordPot]?.events ?? [];
+  $("recordList").replaceChildren(...(events.length ? events : [{time: "", text: "尚無紀錄"}]).map(e => {
+    const li = document.createElement("li"), t = document.createElement("time");
+    t.textContent = e.time;
+    li.append(t, e.text);
+    return li;
+  }));
+}
+
+pots.forEach((pot, i) => pot.querySelector(".showEvents").onclick = () => {
+  recordPot = i;
+  $("recordsTitle").textContent = `${names[i]}的最近紀錄`;
+  showRecords();
+  $("records").showModal();
+  speak("已開啟最近紀錄。");
+});
+const recordsClosed = () => speak("已關閉最近紀錄。");
+$("closeRecords").onclick = () => { $("records").close(); recordsClosed(); };
+$("records").addEventListener("cancel", recordsClosed);
+
 // ---- 修改名稱視窗 ----
 let renamePot = 0;
 
@@ -811,13 +834,6 @@ $("resetName").onclick = () => rename("");
 const renameClosed = () => speak("已取消，名稱沒有變更。");
 $("closeRename").onclick = () => { $("rename").close(); renameClosed(); };
 $("rename").addEventListener("cancel", renameClosed);
-pots.forEach(pot => pot.querySelector(".showEvents").onclick = event => {
-  const button = event.currentTarget, list = pot.querySelector(".events");
-  list.hidden = !list.hidden;
-  button.setAttribute("aria-expanded", !list.hidden);
-  button.textContent = list.hidden ? "顯示最近紀錄" : "收起最近紀錄";
-  speak(list.hidden ? "已收起最近紀錄。" : "已顯示最近紀錄。");
-});
 pots.forEach((pot, i) => pot.querySelector(".rename").onclick = () => {
   openRename(i);
   speak("請輸入新的名稱。");

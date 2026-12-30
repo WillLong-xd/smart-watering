@@ -5,3 +5,7 @@ __pycache__/
 calibration.json
 # 拍下的植物照片只留在樹莓派
 photos/
+# 確認過的植物，以及 Gemini 金鑰（絕對不可上傳）
+plants.json
+gemini_key.txt
+*.tmp

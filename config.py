@@ -40,6 +40,10 @@ CAMERA_TIMEOUT = 8         # 幾秒內沒有新畫面就視為攝影機異常
 CAMERA_IDLE_SECONDS = 5    # 沒有人看畫面幾秒後關閉攝影機
 MAX_PHOTO_BYTES = 5_000_000  # 單張照片的大小上限
 
+# ---- 植物辨識 ----
+GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_TIMEOUT = 60        # 等待辨識結果的秒數上限
+
 # ---- 模擬模式（--simulate）----
 # 每盆土每秒下降的濕度（%），依 POTS 的順序；只影響模擬，不影響真實硬體
 SIM_DRY_RATES = [0.6, 1.2]

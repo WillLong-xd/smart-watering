@@ -56,7 +56,13 @@
     .multi .pot li time { display: block; }
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
-  .shoot { margin-top: 8px; }
+  .shoot, .identify { margin-top: 8px; }
+  .species { margin: -6px 0 8px; }
+  .species i { color: #59665c; }
+  #identifyResult { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; }
+  #resultName { display: block; font-size: 1.25rem; }
+  #manual { border-top: 1px solid #d9e0d5; margin: 14px 0 8px; padding-top: 12px; }
+  #manual input { width: 100%; min-height: 48px; margin: 6px 0 8px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
   dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 0; border-radius: 12px; padding: 16px; color: inherit; }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
   dialog p { margin: 0 0 12px; }
@@ -86,6 +92,7 @@
   <section class="pot">
     <img class="photo" alt="{{ plant.name }}的照片"{% if plant.has_photo %} src="/api/pots/{{ loop.index }}/photo"{% else %} hidden{% endif %}>
     <h2>{{ plant.name }}</h2>
+    <p class="species"{% if not plant.species %} hidden{% endif %}><span>{{ plant.species.name if plant.species }}</span> <i>{{ plant.species.scientific_name if plant.species }}</i></p>
     <p class="alert note" role="alert" hidden></p>
     <div class="value">--</div>
     <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
@@ -95,6 +102,7 @@
     <button class="water" disabled>手動澆水一次</button>
     <button class="calibrate plain" disabled>校正感測器</button>
     <button class="shoot plain">{{ "重拍植物照片" if plant.has_photo else "拍攝植物照片" }}</button>
+    <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
     <div class="cal" hidden>
       <strong class="calTitle"></strong>
       <p class="calText"></p>
@@ -121,6 +129,21 @@
   <button id="usePhoto" class="primary" hidden>使用這張照片</button>
   <button id="retake" class="plain" hidden>重新拍攝</button>
   <button id="closeCamera" class="plain"></button>
+</dialog>
+
+<dialog id="identify" aria-labelledby="identifyTitle">
+  <h2 id="identifyTitle"></h2>
+  <p id="identifyText" role="status"></p>
+  <p id="identifyResult" hidden><strong id="resultName"></strong><i id="resultScientific"></i><br><span id="resultConfidence" class="muted"></span></p>
+  <button id="acceptPlant" class="primary" hidden>就是這個</button>
+  <button id="startIdentify" class="primary"></button>
+  <button id="reshoot" class="plain">重拍照片</button>
+  <form id="manual">
+    <label for="manualName">或是手動輸入植物名稱</label>
+    <input id="manualName" maxlength="{{ max_name }}" placeholder="例如：黃金葛" autocomplete="off" required>
+    <button class="plain">使用這個名稱</button>
+  </form>
+  <button id="closeIdentify" class="plain">關閉</button>
 </dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -318,7 +341,10 @@ $("usePhoto").onclick = async () => {
       photo.hidden = false;
       pot.querySelector(".shoot").textContent = "重拍植物照片";
       showMessage(messages[pots.indexOf(pot)], data.message);
-      if (run === cam.run) $("camera").close();
+      if (run === cam.run) {
+        $("camera").close();
+        openIdentify(cam.pot);  // 拍好就接著辨識
+      }
       return;
     }
     error = data.message;
@@ -328,6 +354,92 @@ $("usePhoto").onclick = async () => {
   $("usePhoto").disabled = $("retake").disabled = false;
 };
 pots.forEach((pot, i) => pot.querySelector(".shoot").onclick = () => openCamera(i));
+
+// ---- 辨識視窗 ----
+const canIdentify = {{ can_identify|tojson }};  // 是否已設定 Gemini 金鑰
+const CONFIDENCE = {high: "高", medium: "中", low: "低，請仔細核對"};
+const ident = {pot: 0, result: null, rejected: [], run: 0};
+
+function showIdentify(text, result = null) {
+  const hasPhoto = !pots[ident.pot].querySelector(".photo").hidden;
+  ident.result = result;
+  $("identifyText").textContent = text;
+  $("identifyResult").hidden = $("acceptPlant").hidden = !result;
+  if (result) {
+    $("resultName").textContent = result.name;
+    $("resultScientific").textContent = result.scientific_name;
+    $("resultConfidence").textContent = `AI 自己評估的把握：${CONFIDENCE[result.confidence]}`;
+  }
+  $("startIdentify").hidden = !canIdentify || !hasPhoto;
+  $("startIdentify").className = result ? "plain" : "primary";
+  $("startIdentify").textContent = result ? "不對，重新辨識" : "開始辨識";
+  $("reshoot").textContent = hasPhoto ? "重拍照片" : "拍攝照片";
+  identifyBusy(false);
+}
+
+function identifyBusy(busy) {
+  $("identify").querySelectorAll("button:not(#closeIdentify), input").forEach(el => el.disabled = busy);
+}
+
+function openIdentify(i) {
+  ident.pot = i;
+  ident.rejected = [];
+  $("manualName").value = "";
+  $("identifyTitle").textContent = `辨識${names[i]}`;
+  const hasPhoto = !pots[i].querySelector(".photo").hidden;
+  showIdentify(!canIdentify ? "尚未設定 Gemini 金鑰，還不能自動辨識，可以先手動輸入名稱。設定方式請看 README 的「植物辨識」。"
+    : !hasPhoto ? "還沒有照片。請先拍攝植物，或直接手動輸入名稱。"
+    : "按「開始辨識」後，照片會傳給 Google Gemini 辨識。使用免費版時，Google 可能會用這張照片改進產品，請避免拍到人或個人資料。");
+  $("identify").showModal();
+}
+
+async function post(path, body) {
+  try {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    return await r.json();
+  } catch {
+    return {ok: false, message: "無法連線到澆水系統，請檢查網路後再試一次。"};
+  }
+}
+
+$("startIdentify").onclick = async () => {
+  const run = ++ident.run;
+  if (ident.result) ident.rejected = [...ident.rejected, ident.result.name].slice(-10);
+  showIdentify("辨識中，大約需要幾秒到一分鐘…");
+  identifyBusy(true);
+  const data = await post(`/api/pots/${ident.pot + 1}/identify`, {exclude: ident.rejected});
+  if (run !== ident.run) return;  // 等待時已關閉視窗
+  if (!data.ok) showIdentify(data.message);
+  else if (!data.found) showIdentify("照片中找不到可以辨識的植物。請重拍一張葉子清楚的照片，或手動輸入名稱。");
+  else showIdentify("請和你的植物核對，是這一種嗎？", data);
+};
+
+async function acceptPlant(plant) {
+  const run = ident.run, pot = pots[ident.pot], result = ident.result;
+  identifyBusy(true);
+  const data = await post(`/api/pots/${ident.pot + 1}/plant`, plant);
+  if (data.ok) {
+    pot.querySelector(".species span").textContent = data.name;
+    pot.querySelector(".species i").textContent = data.scientific_name;
+    pot.querySelector(".species").hidden = false;
+    pot.querySelector(".identify").textContent = "重新辨識植物";
+    showMessage(messages[pots.indexOf(pot)], data.message);
+  }
+  if (run !== ident.run) return;
+  if (data.ok) $("identify").close();
+  else showIdentify(data.message, result);
+}
+
+$("acceptPlant").onclick = () =>
+  acceptPlant({name: ident.result.name, scientific_name: ident.result.scientific_name});
+$("manual").onsubmit = event => {
+  event.preventDefault();
+  acceptPlant({name: $("manualName").value});
+};
+$("reshoot").onclick = () => { $("identify").close(); openCamera(ident.pot); };
+$("closeIdentify").onclick = () => $("identify").close();
+$("identify").addEventListener("close", () => ident.run++);
+pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => openIdentify(i));
 
 // 初次使用：接了攝影機、還沒有照片時自動跳出；校正到一半則不打擾
 function firstUse() {

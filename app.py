@@ -15,12 +15,14 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 import camera as cam
 import config
+import plant_id
 from controller import WateringController
 from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration, save_calibration
 
 
-def create_app(controllers, simulate=False, camera=None):
+def create_app(controllers, simulate=False, camera=None, identifier=None):
     camera = camera or cam.Camera()
+    identifier = identifier or plant_id.GeminiIdentifier()
     app = Flask(__name__)
 
     def pot(number):
@@ -40,10 +42,13 @@ def create_app(controllers, simulate=False, camera=None):
 
     @app.get("/")
     def index():
-        plants = [{"name": p["name"], "has_photo": cam.photo_path(p["channel"]).exists()}
-                  for p in config.POTS]
+        species = plant_id.load_plants()
+        plants = [{"name": p["name"], "has_photo": cam.photo_path(p["channel"]).exists(),
+                   "species": species.get(f"CH{p['channel']}")} for p in config.POTS]
         return render_template("index.html", simulate=simulate, plants=plants,
-                               has_camera=camera.available())
+                               has_camera=camera.available(),
+                               can_identify=identifier.available(),
+                               max_name=plant_id.MAX_NAME)
 
     @app.get("/api/status")
     def status():
@@ -119,6 +124,41 @@ def create_app(controllers, simulate=False, camera=None):
             return jsonify(ok=False, message=f"無法儲存照片：{exc}"), 500
         return jsonify(ok=True, message="照片已儲存")
 
+    @app.post("/api/pots/<int:number>/identify")
+    def identify(number):
+        """辨識已儲存的照片；只回傳結果，等使用者確認後才儲存。"""
+        pot(number)
+        data = request.get_json(silent=True)
+        exclude = data.get("exclude", []) if isinstance(data, dict) else None
+        if (not isinstance(exclude, list) or len(exclude) > 10
+                or not all(isinstance(n, str) and len(n) <= plant_id.MAX_NAME for n in exclude)):
+            return jsonify(ok=False, message="exclude 必須是植物名稱的清單"), 400
+        path = cam.photo_path(config.POTS[number - 1]["channel"])
+        if not path.exists():
+            return jsonify(ok=False, message="還沒有照片，請先拍攝植物"), 409
+        try:
+            return jsonify(ok=True, **identifier.identify(path.read_bytes(), exclude))
+        except plant_id.IdentifyError as exc:
+            return jsonify(ok=False, message=str(exc)), 503
+
+    @app.post("/api/pots/<int:number>/plant")
+    def save_plant(number):
+        """儲存使用者確認或手動輸入的植物。"""
+        pot(number)
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        name, scientific = data.get("name"), data.get("scientific_name", "")
+        if not isinstance(name, str) or not isinstance(scientific, str):
+            return jsonify(ok=False, message="請輸入植物名稱"), 400
+        name, scientific = " ".join(name.split()), " ".join(scientific.split())
+        if not 1 <= len(name) <= plant_id.MAX_NAME or len(scientific) > 80:
+            return jsonify(ok=False, message=f"植物名稱必須是 1 到 {plant_id.MAX_NAME} 個字"), 400
+        try:
+            plant_id.save_plant(config.POTS[number - 1]["channel"], name, scientific)
+        except OSError as exc:
+            return jsonify(ok=False, message=f"無法儲存植物名稱：{exc}"), 500
+        return jsonify(ok=True, message=f"已設定為{name}", name=name, scientific_name=scientific)
+
     return app
 
 
@@ -152,13 +192,15 @@ def main():
 
     controllers = build_controllers(args.simulate)
     camera = cam.SimulatedCamera() if args.simulate else cam.Camera()
-    if args.simulate:  # 模擬照片放在暫存資料夾，不會蓋掉真的照片
+    identifier = plant_id.SimulatedIdentifier() if args.simulate else plant_id.GeminiIdentifier()
+    if args.simulate:  # 模擬資料放在暫存資料夾，不會蓋掉真的照片與植物
         cam.PHOTO_DIR = Path(tempfile.mkdtemp(prefix="smart-watering-"))
+        plant_id.PLANT_FILE = cam.PHOTO_DIR / "plants.json"
     for controller in controllers:
         controller.start()
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")
     try:
-        create_app(controllers, args.simulate, camera).run(
+        create_app(controllers, args.simulate, camera, identifier).run(
             host=config.HOST, port=config.PORT, threaded=True)
     finally:
         for controller in controllers:

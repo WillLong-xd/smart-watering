@@ -680,10 +680,15 @@ async function acceptPlant(plant) {
     cares[pots.indexOf(pot)] = null;  // 換了植物，舊的建議不適用
     showMessage(messages[pots.indexOf(pot)], data.message);
   }
-  if (data.ok || run === ident.run) speak(data.message);
-  if (run !== ident.run) return;
-  if (data.ok) { $("identify").close(); refresh(); openCare(ident.pot); }
-  else showIdentify(data.message, result);
+  if (run !== ident.run) {
+    if (data.ok) speak(data.message);
+    return;
+  }
+  if (data.ok) { $("identify").close(); refresh(); openCare(ident.pot, data.message + "。"); }
+  else {
+    speak(data.message);
+    showIdentify(data.message, result);
+  }
 }
 
 $("acceptPlant").onclick = () =>
@@ -797,26 +802,36 @@ function careBusy(busy) {
   $("finishSetup").disabled = $("fetchCare").disabled = $("profiles").disabled = busy;
 }
 
-async function fetchCare() {
+// intro 是前一步的結果，和這裡的第一句一起唸，才不會被打斷
+async function fetchCare(intro = "") {
   const run = ++advice.run, i = advice.pot;
   showCare("正在查植物百科並整理建議，大約需要幾秒到一分鐘…");
   careBusy(true);
+  speak(`${intro}正在查詢照料建議，請稍等。`);
   const data = await post(`/api/pots/${i + 1}/care`, {});
   if (run !== advice.run) return;  // 等待時已關閉視窗
   if (data.ok) cares[i] = data.care;
   showCare(data.ok ? null : data.message + (states[i]?.waiting ? "。沒有建議也可以先完成設定。" : ""));
+  speak(data.ok ? "照料建議準備好了，請看畫面。" : $("careText").textContent);  // 只提醒，不唸內容
 }
 
-function openCare(i) {
+function openCare(i, intro = "") {
   advice.pot = i;
   $("careTitle").textContent = `${plants[i].name}的照料建議`;
   $("care").showModal();
-  if (cares[i] && ("limits" in cares[i] || !canIdentify)) showCare();
-  else if (canIdentify) fetchCare();
-  else showCare("尚未設定 Gemini 金鑰，無法取得照料建議，其他功能可以照常使用。");
+  if (cares[i] && ("limits" in cares[i] || !canIdentify)) {
+    showCare();
+    speak("已開啟照料建議與澆水設定。");
+  } else if (canIdentify) fetchCare(intro);
+  else {
+    showCare("尚未設定 Gemini 金鑰，無法取得照料建議，其他功能可以照常使用。");
+    speak(intro + $("careText").textContent);
+  }
 }
 
-$("fetchCare").onclick = fetchCare;
+$("fetchCare").onclick = () => fetchCare();
+document.querySelectorAll("#profiles input").forEach(input => input.onchange = () =>
+  speak(`已選擇${input.parentElement.querySelector("strong").textContent}，還要按下面的按鈕才會套用。`));
 $("finishSetup").onclick = async () => {
   const run = advice.run, i = advice.pot;
   const profile = document.querySelector("#profiles input:checked").value;
@@ -824,12 +839,15 @@ $("finishSetup").onclick = async () => {
   const data = await post(`/api/pots/${i + 1}/finish`, {profile});
   if (data.ok) plants[i].profile = profile;
   if (data.ok) showMessage(messages[i], data.message);
+  speak(data.message);
   refresh();
   if (run !== advice.run) return;
   if (data.ok) $("care").close();
   else showCare(data.message);
 };
-$("closeCare").onclick = () => $("care").close();
+const careClosed = () => speak(states[advice.pot]?.waiting ? "好，之後可以再完成澆水設定。" : "已關閉，澆水設定沒有變更。");
+$("closeCare").onclick = () => { $("care").close(); careClosed(); };
+$("care").addEventListener("cancel", careClosed);
 $("care").addEventListener("close", () => advice.run++);
 pots.forEach((pot, i) => pot.querySelector(".showCare").onclick = () => openCare(i));
 

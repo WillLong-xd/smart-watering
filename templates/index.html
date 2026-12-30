@@ -57,7 +57,8 @@
     .multi .pot li time { display: block; }
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
-  .shoot, .identify, .showCare { margin-top: 8px; }
+  .shoot, .identify { margin-top: 8px; }
+  .showCare { margin-bottom: 12px; }
   fieldset { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; margin: 0 0 12px; padding: 12px; }
   legend { font-weight: 600; padding: 0 4px; }
   fieldset p { margin: 0 0 8px; }
@@ -126,7 +127,7 @@
     </form>
     <p class="muted">按上面的按鈕說話，說完會自動送出，也可以打字。可以說「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
     <p id="answerBox" role="status" hidden><span id="question" class="muted"></span><strong id="answer"></strong></p>
-    <label class="sound"><input id="sound" type="checkbox"><span>唸出回答與自動澆水提醒</span></label>
+    <label class="sound"><input id="sound" type="checkbox"><span>唸出操作結果與異常提醒</span></label>
     <p id="soundNote" class="muted" hidden></p>
   </section>
 
@@ -138,6 +139,7 @@
     <img class="photo" alt="{{ plant.name }}的照片"{% if plant.has_photo %} src="/api/pots/{{ loop.index }}/photo"{% else %} hidden{% endif %}>
     <div class="title"><h2>{{ plant.name }}</h2><button class="rename plain">修改名稱</button></div>
     <p class="species"{% if not plant.species %} hidden{% endif %}><span>{{ plant.species.name if plant.species and plant.species.name != plant.name }}</span> <i>{{ plant.species.scientific_name if plant.species }}</i></p>
+    <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議與澆水設定</button>
     <p class="alert note" role="alert" hidden></p>
     <div class="value">--</div>
     <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
@@ -148,7 +150,6 @@
     <button class="calibrate plain" disabled>校正感測器</button>
     <button class="shoot plain">{{ "重拍植物照片" if plant.has_photo else "拍攝植物照片" }}</button>
     <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
-    <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議與澆水設定</button>
     <div class="cal" hidden>
       <strong class="calTitle"></strong>
       <p class="calText"></p>
@@ -325,18 +326,22 @@ function render(pot, s) {
   }));
 }
 
+let failures = 0;  // 連續幾次沒有連上
+
 async function refresh() {
   try {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
     (await r.json()).forEach((s, i) => {
-      if (s.auto_pumping && states[i] && !states[i].auto_pumping) announce(s);
+      if (states[i]) announceChanges(states[i], s);
       render(pots[i], states[i] = s);
     });
     if ($("waterAll")) $("waterAll").disabled = !states.some(canWater);
     $("offline").hidden = true;
+    failures = 0;
   } catch {
     $("offline").hidden = false;
+    if (++failures === 3) speakAlert("無法連線到澆水系統，請檢查網路和樹莓派。");  // 偶爾一次沒連上不算
     document.querySelectorAll(".water, .auto, .calibrate, .cal button").forEach(b => b.disabled = true);
   }
 }
@@ -350,6 +355,9 @@ function showMessage(output, text) {
   timers.set(output, setTimeout(() => output.textContent = "", MESSAGE_MS));
 }
 
+// 每盆結果都一樣時只唸一次，不一樣時加上植物名稱
+const combine = list => new Set(list).size === 1 ? list[0] : list.map((text, i) => `${names[i]}，${text}`).join("。");
+
 // outputs：要顯示結果的訊息欄；對全部植物的操作會傳回每盆各自的訊息
 async function send(path, outputs, body) {
   try {
@@ -360,8 +368,10 @@ async function send(path, outputs, body) {
     });
     const data = await r.json();
     outputs.forEach((output, i) => showMessage(output, data.messages ? data.messages[i] : data.message));
+    speak(data.messages ? combine(data.messages) : data.message);
   } catch {
     outputs.forEach(output => showMessage(output, "指令沒有送出，請檢查網路連線。"));
+    speak("指令沒有送出，請檢查網路連線。");
   }
   refresh();
 }
@@ -384,17 +394,50 @@ pots.forEach((pot, i) => {
 // 文字由手機鍵盤的語音輸入產生，回答由手機內建的朗讀功能唸出來，都不需要 HTTPS。
 const SOUND_KEY = "soundOff";
 const canSpeak = "speechSynthesis" in window;
-let asking = 0, utterance = null;  // 要留著 utterance，否則有些瀏覽器會唸到一半就中斷
+const ALERT_MS = 60000;  // 超過這個時間還沒唸出來的提醒就不再唸
+let asking = 0, alerts = [], round = 0;
+const utterances = new Set();  // 唸完前要留著，否則有些瀏覽器會唸到一半就中斷
 
-function speak(text, interrupt = true) {
+// 按鈕與問題的回答：打斷前一句，馬上唸
+function speak(text) {
+  if (!canSpeak || !$("sound").checked || listening) return;
+  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+  utter(text);
+  replayAlerts();
+}
+
+// 自動澆水與異常提醒：排隊唸，被打斷時會再唸一次，才不會漏聽
+function speakAlert(text) {
   if (!canSpeak || !$("sound").checked) return;
-  if (interrupt && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
-  utterance = new SpeechSynthesisUtterance(text);
+  const alert = {text, at: Date.now()};
+  alerts.push(alert);
+  if (!listening) utterAlert(alert);  // 正在聽使用者說話時先等，不要把自己的聲音錄進去
+}
+
+function utterAlert(alert) {
+  const mine = round;
+  utter(alert.text, () => { if (mine === round) alerts = alerts.filter(a => a !== alert); });
+}
+
+function replayAlerts() {
+  round++;
+  alerts = alerts.filter(a => Date.now() - a.at < ALERT_MS);
+  alerts.forEach(utterAlert);
+}
+
+function utter(text, done) {
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterances.add(utterance);
   utterance.lang = "zh-TW";
   const voices = speechSynthesis.getVoices(), find = pattern => voices.find(v => pattern.test(v.lang));
   const voice = find(/^(zh|cmn)([-_]Hant)?[-_]TW/i) ?? find(/^(zh|cmn)(?!.*HK)/i);  // zh-HK 是粵語
   if (voice) utterance.voice = voice;
+  utterance.onend = () => {
+    utterances.delete(utterance);
+    done?.();
+  };
   utterance.onerror = event => {
+    utterances.delete(utterance);
     if (["interrupted", "canceled"].includes(event.error)) return;
     soundNote(event.error === "not-allowed" ? "手機還不允許出聲，請先點一下畫面任何地方。"
       : "這支手機唸不出來，請確認已安裝中文語音，回答仍會顯示在畫面上。");
@@ -408,9 +451,15 @@ function soundNote(text) {
   $("soundNote").hidden = !text;
 }
 
-function announce(s) {
-  if (listening) return;  // 正在聽使用者說話，不要把自己的聲音錄進去
-  speak(`${pots.length > 1 ? s.name + "，" : ""}土壤太乾，開始自動澆水。`, false);
+// 比較前後兩次狀態，只在剛發生時提醒一次
+function announceChanges(old, s) {
+  const say = text => speakAlert((pots.length > 1 ? s.name + "，" : "") + text);
+  if (s.auto_pumping && !old.auto_pumping) say("土壤太乾，開始自動澆水。");
+  if (s.locked && !old.locked) say("注意，已經連續自動澆水 {{ max_tries }} 次，土壤還是太乾，所以先鎖定自動澆水。請檢查水箱、水管和感測器。");
+  if (s.fault && !old.fault) say(`注意，${s.error}。`);
+  const c = s.calibration, before = old.calibration;
+  if (c?.error && c.error !== before?.error) say(c.error);
+  else if (c && c.step !== before?.step) say(CAL_STEPS[c.step].text);
 }
 
 $("sound").checked = canSpeak && !localStorage.getItem(SOUND_KEY);
@@ -426,6 +475,7 @@ $("sound").onchange = () => {
     speak("已開啟聲音。");
   } else {
     localStorage.setItem(SOUND_KEY, "1");
+    alerts = [];
     speechSynthesis.cancel();
     soundNote("");
   }
@@ -489,8 +539,9 @@ function listen() {
     else talkNote(TALK_ERRORS[error] ?? (error && error !== "aborted"
       ? `語音輸入失敗（${error}），請再試一次或改用打字。` : TALK_ERRORS["no-speech"]));
   };
-  if (canSpeak) speechSynthesis.cancel();
   listening = recognition;
+  round++;  // 被打斷的提醒，聽完後再唸
+  if (canSpeak) speechSynthesis.cancel();
   $("talk").textContent = "正在聽…（再按一下取消）";
   $("talk").classList.add("listening");
   talkNote("");
@@ -506,6 +557,7 @@ function stopListening() {
   listening = null;
   $("talk").textContent = "按一下說話";
   $("talk").classList.remove("listening");
+  replayAlerts();
 }
 
 $("talk").onclick = () => {
@@ -578,8 +630,15 @@ function openCamera(i) {
   live();
 }
 
-$("shutter").onclick = () => { cam.run++; cameraMode(true); };
-$("retake").onclick = live;
+$("shutter").onclick = () => {
+  cam.run++;
+  cameraMode(true);
+  speak("拍好了。照片清楚的話，請按使用這張照片。");
+};
+$("retake").onclick = () => {
+  live();
+  speak("請重新拍攝。");
+};
 $("closeCamera").onclick = () => $("camera").close();
 $("camera").addEventListener("close", () => {
   cam.run++;
@@ -599,6 +658,7 @@ $("usePhoto").onclick = async () => {
       photo.hidden = false;
       pot.querySelector(".shoot").textContent = "重拍植物照片";
       showMessage(messages[pots.indexOf(pot)], data.message);
+      speak(data.message);
       if (run === cam.run) {
         $("camera").close();
         openIdentify(cam.pot);  // 拍好就接著辨識
@@ -609,9 +669,13 @@ $("usePhoto").onclick = async () => {
   } catch {}
   if (run !== cam.run) return;
   $("cameraHint").textContent = error;
+  speak(error);
   $("usePhoto").disabled = $("retake").disabled = false;
 };
-pots.forEach((pot, i) => pot.querySelector(".shoot").onclick = () => openCamera(i));
+pots.forEach((pot, i) => pot.querySelector(".shoot").onclick = () => {
+  openCamera(i);
+  speak("請把攝影機對準植物，再按拍照。");
+});
 
 // ---- 辨識視窗 ----
 const canIdentify = {{ can_identify|tojson }};  // 是否已設定 Gemini 金鑰
@@ -665,11 +729,13 @@ $("startIdentify").onclick = async () => {
   if (ident.result) ident.rejected = [...ident.rejected, ident.result.name].slice(-10);
   showIdentify("辨識中，大約需要幾秒到一分鐘。Gemini 忙碌時會自動重試…");
   identifyBusy(true);
+  speak("辨識中，請稍等。");
   const data = await post(`/api/pots/${ident.pot + 1}/identify`, {exclude: ident.rejected});
   if (run !== ident.run) return;  // 等待時已關閉視窗
   if (!data.ok) showIdentify(data.message);
   else if (!data.found) showIdentify("照片中找不到可以辨識的植物。請重拍一張葉子清楚的照片，或手動輸入名稱。");
   else showIdentify("請和你的植物核對，是這一種嗎？", data);
+  speak(data.ok && data.found ? `看起來是${data.name}，請核對是不是這一種。` : $("identifyText").textContent);
 };
 
 async function acceptPlant(plant) {
@@ -683,6 +749,7 @@ async function acceptPlant(plant) {
     cares[pots.indexOf(pot)] = null;  // 換了植物，舊的建議不適用
     showMessage(messages[pots.indexOf(pot)], data.message);
   }
+  if (data.ok || run === ident.run) speak(data.message);
   if (run !== ident.run) return;
   if (data.ok) { $("identify").close(); refresh(); openCare(ident.pot); }
   else showIdentify(data.message, result);
@@ -694,10 +761,17 @@ $("manual").onsubmit = event => {
   event.preventDefault();
   acceptPlant({name: $("manualName").value});
 };
-$("reshoot").onclick = () => { $("identify").close(); openCamera(ident.pot); };
+$("reshoot").onclick = () => {
+  $("identify").close();
+  openCamera(ident.pot);
+  speak("請把攝影機對準植物，再按拍照。");
+};
 $("closeIdentify").onclick = () => $("identify").close();
 $("identify").addEventListener("close", () => ident.run++);
-pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => openIdentify(i));
+pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => {
+  openIdentify(i);
+  speak($("startIdentify").hidden ? "請輸入植物名稱，或先拍攝照片。" : "請按開始辨識，或直接輸入植物名稱。");
+});
 
 // ---- 修改名稱視窗 ----
 let renamePot = 0;
@@ -719,6 +793,7 @@ async function rename(name) {
     showMessage(messages[i], data.message);
     refresh();
   }
+  speak(data.message);
   if (i !== renamePot || !$("rename").open) return;
   if (data.ok) $("rename").close();
   else setAlert($("renameError"), data.message);
@@ -732,7 +807,10 @@ $("renameForm").onsubmit = event => {
 };
 $("resetName").onclick = () => rename("");
 $("closeRename").onclick = () => $("rename").close();
-pots.forEach((pot, i) => pot.querySelector(".rename").onclick = () => openRename(i));
+pots.forEach((pot, i) => pot.querySelector(".rename").onclick = () => {
+  openRename(i);
+  speak("請輸入新的名稱。");
+});
 
 // ---- 照料建議視窗 ----
 const cares = {{ cares|tojson }};

@@ -57,6 +57,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
                                has_camera=camera.available(),
                                can_identify=identifier.available(),
                                max_name=plant_id.MAX_NAME, max_ask=voice.MAX_TEXT,
+                               max_tries=config.MAX_AUTO_TRIES,
                                https_port=app.config["HTTPS_PORT"],
                                species=[p["species"] for p in plants],
                                profiles=config.MOISTURE_PROFILES,

@@ -98,6 +98,7 @@ class ControllerTest(unittest.TestCase):
         self.assertIn("異常", self.c.status()["error"])
         self.sensor.percent = 10
         for _ in range(config.RECOVERY_READS - 1):
+            self.assertTrue(self.c.status()["fault"])  # 恢復穩定前不算新的異常
             self.tick(config.READ_INTERVAL)
         self.assertEqual(self.pump.runs, [])
         self.tick(config.READ_INTERVAL)

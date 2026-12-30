@@ -13,6 +13,7 @@ Raspberry Pi 5 + MCP3008 + 土壤濕度感測器 + MOS 模組（HW-517）水泵 
 | `voice.py` | 看懂輸入框的指令與問題 | 指令與語音輸出 |
 | `controller.py` | 自動澆水判斷與安全機制 | Python 控制 |
 | `app.py`、`templates/index.html` | 主程式、API、手機網頁 | Flask 網頁 |
+| `demo.py`、`templates/demo.html` | 模擬模式的異常展示按鈕 | 展示 |
 | `install.sh` | 樹莓派安裝套件、開啟 SPI | 共用 |
 | `tests/test_system.py` | 自動測試（不需硬體） | 共用 |
 
@@ -24,6 +25,8 @@ python app.py --simulate
 ```
 
 開啟 http://localhost:5000 。模擬模式縮短了等待時間，先在跳出的視窗拍照、確認植物名稱並按「完成設定」，約 10 秒後就會看到第一次自動澆水。土變乾的速度可用 `config.py` 的 `SIM_DRY_RATES` 調整（只影響模擬）。
+
+模擬模式的網頁旁邊（手機在最下面）有「異常展示」，每種能偵測到的異常各有一個按鈕，例如感測器接觸不良、水箱沒水、攝影機中斷、Gemini 忙碌。按下後會假裝發生那種狀況，畫面警告、語音提醒與最近紀錄都由原本的程式處理；按「恢復正常」就會回復。不需要網路，也不會用到 Gemini 額度。接真實硬體時沒有這些按鈕。
 
 執行測試：`python -m unittest discover tests`
 

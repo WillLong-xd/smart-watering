@@ -1,0 +1,133 @@
+{# 異常展示：只有模擬模式會載入，見 demo.py #}
+<style>
+  #demo { max-width: 440px; margin: 0 auto; padding: 0 16px 20px; }
+  #demo > details { background: #fff; border: 1px solid #d9e0d5; border-radius: 10px; padding: 10px 14px; }
+  #demo summary { font-weight: 600; }
+  #demo h3 { font-size: .8rem; margin: 10px 0 4px; color: #59665c; }
+  #demo .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #demo .grid button { min-height: 44px; padding: 4px 6px; font-size: .875rem; line-height: 1.25; background: #e3e8df; color: inherit; }
+  #demo .grid button[aria-pressed=true] { background: #a5331b; color: #fff; }
+  #demo select { width: 100%; min-height: 44px; margin-top: 8px; font: inherit; }
+  #demoText { min-height: 4.5em; margin: 4px 0 8px; font-size: .875rem; }
+  .demoReset { background: #2f7d4f; color: #fff; }
+  dialog .demoReset { margin-top: 8px; }
+  @media (min-width: 900px) {
+    body:has(#demo) { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
+    body:has(#demo) > main { width: 100%; }
+    #demo { position: sticky; top: 0; width: 100%; max-height: 100dvh; overflow-y: auto; padding: 16px 16px 16px 0; }
+    #demo .grid { grid-template-columns: repeat(3, 1fr); }
+    #demo .grid button { min-height: 34px; padding: 2px; font-size: .8125rem; }
+    #demoText { min-height: 3em; }
+  }
+</style>
+<aside id="demo" aria-label="異常展示">
+  <details>
+    <summary>異常展示（模擬模式專用）</summary>
+    {% if plants|length > 1 %}
+    <select id="demoPot" aria-label="要展示哪一盆">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
+    {% endif %}
+    <p id="demoText" role="status">按下按鈕就會假裝發生那種狀況，警告、語音和紀錄都和真的發生時一樣。</p>
+    <button id="demoReset" class="demoReset">恢復正常</button>
+    {% for title, items in demo.groups() %}
+    <h3>{{ title }}</h3>
+    <div class="grid">
+      {% for key, label, text in items %}<button data-key="{{ key }}" title="{{ text }}" aria-pressed="{{ 'true' if demo.active == key else 'false' }}">{{ label }}</button>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </details>
+</aside>
+<script>
+{
+  const buttons = [...document.querySelectorAll("#demo [data-key]")];
+  const sample = {name: "橡皮樹", scientific_name: "Ficus elastica"};
+  let shown = "", shownPot = 0;  // 目前的狀況打開了哪個視窗
+  document.querySelector("#demo details").open = matchMedia("(min-width: 900px)").matches;
+
+  // 視窗打開時旁邊的按鈕按不到，所以在視窗裡也放一個
+  const inDialog = document.createElement("button");
+  inDialog.type = "button";
+  inDialog.className = "demoReset";
+  inDialog.textContent = "恢復正常（展示用）";
+
+  // 辨識需要照片、照料建議需要植物，還沒有時用模擬的補上
+  async function needPhoto(i) {
+    const photo = pots[i].querySelector(".photo"), path = `/api/pots/${i + 1}/photo`;
+    if (!photo.hidden) return;
+    const body = await (await fetch("/api/camera/frame")).blob();
+    await fetch(path, {method: "POST", headers: {"Content-Type": "image/jpeg"}, body});
+    photo.src = `${path}?t=${Date.now()}`;
+    photo.hidden = false;
+    pots[i].querySelector(".shoot").textContent = "更換植物照片";
+  }
+  async function needPlant(i) {
+    if (plants[i]) return;
+    if (!(await post(`/api/pots/${i + 1}/plant`, sample)).ok) return;
+    plants[i] = {...sample};
+    pots[i].querySelector(".identify").textContent = "重新辨識植物";
+    pots[i].querySelector(".showCare").hidden = false;
+    await refresh();
+  }
+
+  const open = {
+    camera: i => openCamera(i),
+    async identify(i) {
+      await needPhoto(i);
+      openIdentify(i);
+      $("startIdentify").click();
+    },
+    async care(i) {
+      await needPlant(i);
+      const had = cares[i];
+      openCare(i);
+      if (had) fetchCare();  // 已經有建議時不會自動重新取得
+    },
+    rename(i) {
+      openRename(i);
+      rename(names[i]);
+    },
+  };
+
+  async function press(key) {
+    const i = Number($("demoPot")?.value ?? 0);
+    buttons.forEach(b => b.disabled = true);
+    const data = await post("/api/demo", {key, pot: i + 1});
+    buttons.forEach(b => {
+      b.disabled = false;
+      b.setAttribute("aria-pressed", String(data.ok && b.dataset.key === key));
+    });
+    $("demoText").textContent = data.message;
+    if (!data.ok) return;
+    if (states[i]) states[i] = {...states[i], fault: false};  // 直接換成另一種異常時也要再提醒一次
+    shown = data.show;
+    shownPot = i;
+    if (shown) {
+      $(shown).append(inDialog);
+      await open[shown](i);
+    } else refresh();
+  }
+
+  async function reset() {
+    const data = await post("/api/demo", {key: null});
+    $("demoText").textContent = data.message;
+    if (!data.ok) return;
+    buttons.forEach(b => b.setAttribute("aria-pressed", "false"));
+    const i = shownPot, last = shown;
+    shown = "";
+    inDialog.remove();
+    if (last === "rename") $("rename").close();
+    if (last === "identify" && $("identify").open) $("startIdentify").click();  // 再辨識一次，看到恢復後的結果
+    if (last === "care") {
+      if ($("care").open) fetchCare();
+      else {  // 換回正常的建議
+        const care = await post(`/api/pots/${i + 1}/care`, {});
+        if (care.ok) cares[i] = care.care;
+      }
+    }
+    refresh();
+  }
+
+  buttons.forEach(b => b.onclick = () => press(b.dataset.key));
+  $("demoReset").onclick = inDialog.onclick = reset;
+}
+</script>

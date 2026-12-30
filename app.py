@@ -8,15 +8,19 @@ import functools
 import logging
 import signal
 import sys
+import tempfile
+from pathlib import Path
 
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
+import camera as cam
 import config
 from controller import WateringController
 from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration, save_calibration
 
 
-def create_app(controllers, simulate=False):
+def create_app(controllers, simulate=False, camera=None):
+    camera = camera or cam.Camera()
     app = Flask(__name__)
 
     def pot(number):
@@ -36,8 +40,10 @@ def create_app(controllers, simulate=False):
 
     @app.get("/")
     def index():
-        return render_template(
-            "index.html", simulate=simulate, names=[p["name"] for p in config.POTS])
+        plants = [{"name": p["name"], "has_photo": cam.photo_path(p["channel"]).exists()}
+                  for p in config.POTS]
+        return render_template("index.html", simulate=simulate, plants=plants,
+                               has_camera=camera.available())
 
     @app.get("/api/status")
     def status():
@@ -80,6 +86,39 @@ def create_app(controllers, simulate=False):
             return jsonify(ok=False, message="action 必須是 start、measure、finish 或 cancel"), 400
         return reply(actions[action]())
 
+    @app.get("/api/camera/frame")
+    def camera_frame():
+        try:
+            frame = camera.frame()
+        except cam.CameraError as exc:
+            return jsonify(ok=False, message=str(exc)), 503
+        return Response(frame, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/pots/<int:number>/photo")
+    def photo(number):
+        pot(number)
+        path = cam.photo_path(config.POTS[number - 1]["channel"])
+        if not path.exists():
+            abort(404)
+        response = send_file(path, mimetype="image/jpeg")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/pots/<int:number>/photo")
+    def save_photo(number):
+        """儲存使用者在網頁上看到並選定的那一張。"""
+        pot(number)
+        if not request.content_length or request.content_length > config.MAX_PHOTO_BYTES:
+            return jsonify(ok=False, message="照片是空的或太大"), 400
+        data = request.get_data()
+        if not cam.is_jpeg(data):
+            return jsonify(ok=False, message="照片必須是 JPEG 格式"), 400
+        try:
+            cam.save_photo(config.POTS[number - 1]["channel"], data)
+        except OSError as exc:
+            return jsonify(ok=False, message=f"無法儲存照片：{exc}"), 500
+        return jsonify(ok=True, message="照片已儲存")
+
     return app
 
 
@@ -112,17 +151,21 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
     controllers = build_controllers(args.simulate)
+    camera = cam.SimulatedCamera() if args.simulate else cam.Camera()
+    if args.simulate:  # 模擬照片放在暫存資料夾，不會蓋掉真的照片
+        cam.PHOTO_DIR = Path(tempfile.mkdtemp(prefix="smart-watering-"))
     for controller in controllers:
         controller.start()
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")
     try:
-        create_app(controllers, args.simulate).run(
+        create_app(controllers, args.simulate, camera).run(
             host=config.HOST, port=config.PORT, threaded=True)
     finally:
         for controller in controllers:
             controller.emergency_stop()  # 先讓所有水泵停下，再逐一收尾
         for controller in controllers:
             controller.shutdown()
+        camera.close()
 
 
 if __name__ == "__main__":

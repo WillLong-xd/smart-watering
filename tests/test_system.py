@@ -605,7 +605,8 @@ class IdentifyTest(unittest.TestCase):
         def http(code, body=b""):
             return urllib.error.HTTPError("url", code, "", {}, io.BytesIO(body))
         cases = [(http(400, b"API_KEY_INVALID"), "金鑰"), (http(403), "金鑰"), (http(429), "額度"),
-                 (http(503), "忙碌"), (http(400), "400"), (TimeoutError(), "網路"),
+                 (http(503), "忙碌"), (http(400), "400"), (TimeoutError(), "太久"),
+                 (urllib.error.URLError(TimeoutError()), "太久"),
                  (urllib.error.URLError("no network"), "網路"), ({}, "沒有得到"),
                  (self.gemini("不是物件"), "沒有得到"), (self.gemini({"found": True}), "沒有得到")]
         for reply, expected in cases:
@@ -617,10 +618,13 @@ class IdentifyTest(unittest.TestCase):
 
     def test_busy_model_is_retried_then_replaced(self):
         def http(code):
+            if code == "timeout":
+                return TimeoutError("The read operation timed out")
             return urllib.error.HTTPError("url", code, "", {}, io.BytesIO())
         main, backup = config.GEMINI_MODEL, config.GEMINI_BACKUP_MODEL
         cases = [([503], [main, main]), ([503, 503], [main, main, backup]), ([429], [main, backup]),
-                 ([404], [main, backup]), ([503, 503, 503], [main, main, backup, backup])]
+                 ([404], [main, backup]), (["timeout"], [main, backup]),
+                 ([503, "timeout"], [main, main, backup]), ([503, 503, 503], [main, main, backup, backup])]
         self.set_up_photo_and_key()
         for codes, models in cases:
             answer = io.BytesIO(json.dumps(self.gemini(self.ANSWER)).encode())
@@ -635,7 +639,8 @@ class IdentifyTest(unittest.TestCase):
 
     def test_no_retry_when_it_cannot_help(self):
         self.set_up_photo_and_key()
-        for error in (urllib.error.HTTPError("url", 403, "", {}, io.BytesIO()), TimeoutError()):
+        for error in (urllib.error.HTTPError("url", 403, "", {}, io.BytesIO()),
+                      urllib.error.URLError("no network")):
             with self.assertLogs("plant_id", "WARNING"), \
                     patch("urllib.request.urlopen", side_effect=error) as urlopen:
                 self.web.post("/api/pots/1/identify", json={})

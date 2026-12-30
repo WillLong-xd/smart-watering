@@ -41,10 +41,11 @@ CAMERA_IDLE_SECONDS = 5    # 沒有人看畫面幾秒後關閉攝影機
 MAX_PHOTO_BYTES = 5_000_000  # 單張照片的大小上限
 
 # ---- 植物辨識 ----
-GEMINI_MODEL = "gemini-3.8-flash"
-GEMINI_BACKUP_MODEL = "gemini-3.5-flash-lite"  # 主要模型忙碌或額度用完時改用
+# gemini-3.8-flash 的免費版常常忙碌或等不到回應，所以用反應快的 Flash-Lite
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite"  # 主要模型忙碌、逾時或額度用完時改用
 GEMINI_RETRY_SECONDS = 3   # 模型忙碌時，等幾秒再試
-GEMINI_TIMEOUT = 60        # 等待辨識結果的秒數上限
+GEMINI_TIMEOUT = 25        # 每個模型最多等幾秒，逾時就換備用模型
 
 # ---- 模擬模式（--simulate）----
 # 每盆土每秒下降的濕度（%），依 POTS 的順序；只影響模擬，不影響真實硬體

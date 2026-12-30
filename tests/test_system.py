@@ -1,9 +1,12 @@
 """不需硬體的測試。在 smart_watering 資料夾執行：python -m unittest discover tests"""
+import io
+import json
 import sys
 import tempfile
 import threading
 import unittest
 import time
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +17,7 @@ import config
 from app import create_app
 from controller import WateringController
 import hardware
+import plant_id
 from hardware import Pump, SensorError, SoilSensor, check_samples, raw_to_percent
 
 DRY, WET = 800, 300
@@ -459,6 +463,115 @@ class PhotoTest(unittest.TestCase):
         with patch.object(cam.SimulatedCamera, "frame", side_effect=cam.CameraError("沒接好")):
             r = self.web.get("/api/camera/frame")
         self.assertEqual((r.status_code, r.get_json()["message"]), (503, "沒接好"))
+
+
+class IdentifyTest(unittest.TestCase):
+    ANSWER = {"found": True, "name": "黃金葛", "scientific_name": "Epipremnum aureum",
+              "confidence": "high"}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for module, name, value in ((cam, "PHOTO_DIR", self.folder / "photos"),
+                                    (plant_id, "PLANT_FILE", self.folder / "plants.json"),
+                                    (plant_id, "KEY_FILE", self.folder / "key.txt")):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        controller = WateringController(FakeSensor(80), FakePump(), (DRY, WET))
+        self.web = create_app([controller]).test_client()
+
+    def set_up_photo_and_key(self):
+        cam.save_photo(0, JPEG)
+        plant_id.write_private(plant_id.KEY_FILE, "secret\n")
+
+    def identify(self, reply, body=None):
+        """假裝 Gemini 回應 reply（例外或 JSON），回傳 (狀態碼, 結果, 送出的要求)。"""
+        if not isinstance(reply, Exception):
+            reply = io.BytesIO(json.dumps(reply).encode())
+        with patch("urllib.request.urlopen", side_effect=[reply]) as urlopen:
+            r = self.web.post("/api/pots/1/identify", json=body or {})
+        return r.status_code, r.get_json(), urlopen.call_args
+
+    def gemini(self, answer):
+        return {"candidates": [{"content": {"parts": [
+            {"text": "思考", "thought": True}, {"text": json.dumps(answer)}]}}]}
+
+    def test_identify_sends_photo_and_does_not_save(self):
+        self.set_up_photo_and_key()
+        code, data, call = self.identify(self.gemini(self.ANSWER), {"exclude": ["綠蘿"]})
+        self.assertEqual((code, data), (200, {"ok": True, **self.ANSWER}))
+        request = call.args[0]
+        self.assertEqual(request.get_header("X-goog-api-key"), "secret")
+        self.assertNotIn("secret", request.full_url)
+        image, text = json.loads(request.data)["contents"][0]["parts"]
+        self.assertEqual(plant_id.base64.b64decode(image["inline_data"]["data"]), JPEG)
+        self.assertIn("綠蘿", text["text"])
+        self.assertEqual(plant_id.load_plants(), {})
+
+    def test_works_without_key_or_photo(self):
+        self.assertEqual(self.web.get("/").status_code, 200)
+        self.assertEqual(self.web.post("/api/pots/1/identify", json={}).status_code, 409)
+        cam.save_photo(0, JPEG)
+        r = self.web.post("/api/pots/1/identify", json={})
+        self.assertEqual(r.status_code, 503)
+        self.assertIn("金鑰", r.get_json()["message"])
+        self.assertEqual(self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"}).status_code, 200)
+
+    def test_failures_are_explained(self):
+        self.set_up_photo_and_key()
+
+        def http(code, body=b""):
+            return urllib.error.HTTPError("url", code, "", {}, io.BytesIO(body))
+        cases = [(http(400, b"API_KEY_INVALID"), "金鑰"), (http(403), "金鑰"), (http(429), "額度"),
+                 (http(503), "忙碌"), (http(400), "400"), (TimeoutError(), "網路"),
+                 (urllib.error.URLError("no network"), "網路"), ({}, "沒有得到"),
+                 (self.gemini("不是物件"), "沒有得到"), (self.gemini({"found": True}), "沒有得到")]
+        for reply, expected in cases:
+            with self.subTest(expected=expected), self.assertLogs("plant_id", "WARNING") as logs:
+                code, data, _ = self.identify(reply)
+                self.assertEqual(code, 503)
+                self.assertIn(expected, data["message"])
+                self.assertNotIn("secret", "".join(logs.output))
+
+    def test_no_plant_in_photo(self):
+        self.set_up_photo_and_key()
+        empty = {"found": False, "name": "", "scientific_name": "", "confidence": "low"}
+        self.assertFalse(self.identify(self.gemini(empty))[1]["found"])
+
+    def test_save_plant(self):
+        def post(body, number=1):
+            return self.web.post(f"/api/pots/{number}/plant", json=body).status_code
+        self.assertEqual(post({"name": " <b>黃金葛 ", "scientific_name": "E. aureum"}), 200)
+        self.assertEqual([post(b) for b in ({}, [], {"name": " "}, {"name": 1}, {"name": "長" * 41})],
+                         [400] * 5)
+        self.assertEqual(post({"name": "黃金葛"}, number=2), 404)
+        self.assertEqual(plant_id.load_plants(),
+                         {"CH0": {"name": "<b>黃金葛", "scientific_name": "E. aureum"}})
+        self.assertIn("&lt;b&gt;黃金葛", self.web.get("/").get_data(as_text=True))
+
+    def test_bad_exclude(self):
+        for exclude in ("x", [1], ["x"] * 11):
+            self.assertEqual(
+                self.web.post("/api/pots/1/identify", json={"exclude": exclude}).status_code, 400)
+
+    def test_key_setup_saves_only_working_key(self):
+        def run(reply):
+            with patch("builtins.input", return_value=" new-key "), patch("builtins.print"), \
+                    patch("urllib.request.urlopen", side_effect=[reply]):
+                plant_id.main()
+        with self.assertLogs("plant_id", "WARNING"):
+            run(urllib.error.HTTPError("url", 403, "", {}, io.BytesIO()))
+        self.assertEqual(plant_id.load_key(), "")
+        run(io.BytesIO(b"{}"))
+        self.assertEqual(plant_id.load_key(), "new-key")
+        self.assertEqual(plant_id.KEY_FILE.stat().st_mode & 0o077, 0)
+
+    def test_private_files_are_not_uploaded(self):
+        ignored = (Path(plant_id.__file__).parent / ".gitignore").read_text(encoding="utf-8").split()
+        for name in ("gemini_key.txt", "plants.json", "photos/", "*.tmp"):
+            self.assertIn(name, ignored)
 
 
 if __name__ == "__main__":

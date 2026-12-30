@@ -32,6 +32,14 @@ MAX_PUMP_SECONDS = 5       # 單次抽水絕對上限，任何情況都不會超
 SOAK_SECONDS = 60          # 澆水後等待滲透的秒數，期間自動與手動都不能澆水
 MAX_AUTO_TRIES = 3         # 連續自動澆水幾次後土壤仍過乾，就鎖定自動澆水
 
+# ---- 攝影機 ----
+CAMERA_WIDTH = 1280
+CAMERA_HEIGHT = 720
+CAMERA_FPS = 10
+CAMERA_TIMEOUT = 8         # 幾秒內沒有新畫面就視為攝影機異常
+CAMERA_IDLE_SECONDS = 5    # 沒有人看畫面幾秒後關閉攝影機
+MAX_PHOTO_BYTES = 5_000_000  # 單張照片的大小上限
+
 # ---- 模擬模式（--simulate）----
 # 每盆土每秒下降的濕度（%），依 POTS 的順序；只影響模擬，不影響真實硬體
 SIM_DRY_RATES = [0.6, 1.2]

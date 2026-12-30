@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 # 每盆土的校正值不同，不上傳
 calibration.json
+# 拍下的植物照片只留在樹莓派
+photos/

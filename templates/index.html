@@ -55,26 +55,37 @@
     .multi .auto { width: 100%; }
     .multi .pot li time { display: block; }
   }
-  [hidden] { display: none; }
+  .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
+  .shoot { margin-top: 8px; }
+  dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 0; border-radius: 12px; padding: 16px; color: inherit; }
+  dialog::backdrop { background: rgb(0 0 0 / .6); }
+  dialog p { margin: 0 0 12px; }
+  dialog button + button { margin-top: 8px; }
+  .view { position: relative; aspect-ratio: 16 / 9; background: #1f2b22; border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+  .view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .view p { position: absolute; inset: 0; margin: 0; padding: 16px; display: grid; place-items: center; text-align: center; color: #fff; }
+  .primary { background: #2f7d4f; color: #fff; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<main{% if names|length > 1 %} class="multi"{% endif %}>
+<main{% if plants|length > 1 %} class="multi"{% endif %}>
   <h1>智慧植物自動澆水系統 {% if simulate %}<span class="sim">模擬資料</span>{% endif %}</h1>
 
   <section id="offline" class="alert" role="alert" hidden>無法連線到澆水系統，畫面上的資料可能不是最新的。</section>
 
   <button id="stop">緊急停止所有水泵</button>
-  {% if names|length > 1 %}
+  {% if plants|length > 1 %}
   <button id="waterAll" class="water" disabled>全部澆水一次</button>
   {% endif %}
 
   <div class="pots">
-  {% for name in names %}
+  {% for plant in plants %}
   <div class="col">
   <p class="muted message" role="status"></p>
   <section class="pot">
-    <h2>{{ name }}</h2>
+    <img class="photo" alt="{{ plant.name }}的照片"{% if plant.has_photo %} src="/api/pots/{{ loop.index }}/photo"{% else %} hidden{% endif %}>
+    <h2>{{ plant.name }}</h2>
     <p class="alert note" role="alert" hidden></p>
     <div class="value">--</div>
     <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
@@ -83,6 +94,7 @@
     <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
     <button class="water" disabled>手動澆水一次</button>
     <button class="calibrate plain" disabled>校正感測器</button>
+    <button class="shoot plain">{{ "重拍植物照片" if plant.has_photo else "拍攝植物照片" }}</button>
     <div class="cal" hidden>
       <strong class="calTitle"></strong>
       <p class="calText"></p>
@@ -97,6 +109,19 @@
   {% endfor %}
   </div>
 </main>
+
+<dialog id="camera" aria-labelledby="cameraTitle">
+  <h2 id="cameraTitle"></h2>
+  <p id="cameraHint" class="muted"></p>
+  <div class="view">
+    <img id="cameraImage" alt="攝影機畫面" hidden>
+    <p id="cameraStatus" role="status"></p>
+  </div>
+  <button id="shutter" class="primary">拍照</button>
+  <button id="usePhoto" class="primary" hidden>使用這張照片</button>
+  <button id="retake" class="plain" hidden>重新拍攝</button>
+  <button id="closeCamera" class="plain"></button>
+</dialog>
 <script>
 const $ = id => document.getElementById(id);
 const pots = [...document.querySelectorAll(".pot")];
@@ -219,10 +244,103 @@ pots.forEach((pot, i) => {
     calibrate(states[i].calibration?.step === "done" ? "finish" : "measure");
 });
 
+// ---- 攝影機視窗 ----
+// 不斷抓取最新的一張畫面；按下拍照就停在眼前這張，確認後才儲存。
+const SKIP_KEY = "cameraSkipped";  // 這支手機按過「稍後再拍」，就不再自動跳出
+const names = {{ plants|map(attribute="name")|list|tojson }};
+const wait = ms => new Promise(done => setTimeout(done, ms));
+const cam = {pot: 0, blob: null, url: null, run: 0};
+
+function showFrame(blob) {
+  const old = cam.url;
+  cam.blob = blob;
+  cam.url = blob && URL.createObjectURL(blob);
+  $("cameraImage").hidden = !blob;
+  if (blob) $("cameraImage").src = cam.url;
+  if (old) URL.revokeObjectURL(old);
+}
+
+function cameraMode(shot) {
+  $("shutter").hidden = shot;
+  $("usePhoto").hidden = $("retake").hidden = !shot;
+  $("usePhoto").disabled = $("retake").disabled = false;
+  $("cameraHint").textContent = shot ? "照片清楚嗎？植物的葉子要看得清楚，之後才容易辨識。"
+    : "把攝影機對準植物，距離約 40 公分以上才會清楚，再按「拍照」。";
+}
+
+async function live() {
+  const run = ++cam.run;  // 關閉視窗、拍照或重拍都會換號碼，舊的迴圈就會停止
+  showFrame(null);
+  cameraMode(false);
+  $("shutter").disabled = true;
+  $("cameraStatus").textContent = "正在開啟攝影機…";
+  while (run === cam.run) {
+    let blob = null, error = "無法連線到澆水系統，重新連線中…";
+    try {
+      const r = await fetch("/api/camera/frame", {signal: AbortSignal.timeout(12000)});
+      if (r.ok) blob = await r.blob();
+      else error = (await r.json()).message;
+    } catch {}
+    if (run !== cam.run) return;
+    showFrame(blob);
+    $("shutter").disabled = !blob;
+    $("cameraStatus").textContent = blob ? "" : error;
+    await wait(blob ? 100 : 2000);
+  }
+}
+
+function openCamera(i) {
+  cam.pot = i;
+  $("cameraTitle").textContent = `拍攝${names[i]}`;
+  $("closeCamera").textContent = pots[i].querySelector(".photo").hidden ? "稍後再拍" : "取消";
+  $("camera").showModal();
+  live();
+}
+
+$("shutter").onclick = () => { cam.run++; cameraMode(true); };
+$("retake").onclick = live;
+$("closeCamera").onclick = () => $("camera").close();
+$("camera").addEventListener("close", () => {
+  cam.run++;
+  showFrame(null);
+  if (pots[cam.pot].querySelector(".photo").hidden) localStorage.setItem(SKIP_KEY, "1");
+});
+$("usePhoto").onclick = async () => {
+  const run = cam.run, pot = pots[cam.pot], path = `/api/pots/${cam.pot + 1}/photo`;
+  $("usePhoto").disabled = $("retake").disabled = true;
+  let error = "照片沒有送出，請檢查網路連線後再按一次。";
+  try {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: cam.blob});
+    const data = await r.json();
+    if (data.ok) {
+      const photo = pot.querySelector(".photo");
+      photo.src = `${path}?t=${Date.now()}`;
+      photo.hidden = false;
+      pot.querySelector(".shoot").textContent = "重拍植物照片";
+      showMessage(messages[pots.indexOf(pot)], data.message);
+      if (run === cam.run) $("camera").close();
+      return;
+    }
+    error = data.message;
+  } catch {}
+  if (run !== cam.run) return;
+  $("cameraHint").textContent = error;
+  $("usePhoto").disabled = $("retake").disabled = false;
+};
+pots.forEach((pot, i) => pot.querySelector(".shoot").onclick = () => openCamera(i));
+
+// 初次使用：接了攝影機、還沒有照片時自動跳出；校正到一半則不打擾
+function firstUse() {
+  const i = pots.findIndex(pot => pot.querySelector(".photo").hidden);
+  if (i >= 0 && {{ has_camera|tojson }} && !localStorage.getItem(SKIP_KEY)
+      && !$("camera").open && !states.some(s => s.calibration)) openCamera(i);
+}
+
 (async function poll() {
   await refresh();
   setTimeout(poll, 1000);
 })();
+refresh().then(firstUse);
 </script>
 </body>
 </html>

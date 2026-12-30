@@ -3,11 +3,13 @@ import sys
 import tempfile
 import threading
 import unittest
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import camera as cam
 import config
 from app import create_app
 from controller import WateringController
@@ -361,6 +363,102 @@ class WebTest(unittest.TestCase):
     def test_stop_affects_all_pots(self):
         self.web.post("/api/stop")
         self.assertEqual([s["auto"] for s in self.web.get("/api/status").get_json()], [False, False])
+
+
+JPEG = b"\xff\xd8picture\xff\xd9"
+
+
+class CameraTest(unittest.TestCase):
+    """用小程式假裝 ffmpeg，測試真正的 Camera。"""
+
+    def make(self, script, device="/dev/fake"):
+        command = [sys.executable, "-c", "import sys, time\nout = sys.stdout.buffer\n" + script]
+        for name, value in (("find_usb_camera", device), ("camera_command", command)):
+            patcher = patch.object(cam, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        camera = cam.Camera()
+        self.addCleanup(camera.close)
+        return camera
+
+    STREAM = """
+for i in range(1000):
+    data = b"\\xff\\xd8%04d\\xff\\xd9" % i
+    out.write(data[:5]); out.flush(); time.sleep(0.01)
+    out.write(data[5:]); out.flush()
+"""
+
+    def test_frames_are_complete_and_advance(self):
+        camera = self.make(self.STREAM)
+        first = camera.frame()
+        time.sleep(0.2)
+        second = camera.frame()
+        for frame in (first, second):
+            self.assertTrue(cam.is_jpeg(frame))
+            self.assertEqual(len(frame), 8)
+        self.assertGreater(second, first)
+
+    def test_closes_when_nobody_is_watching_and_reopens(self):
+        with patch.object(config, "CAMERA_IDLE_SECONDS", 0.1):
+            camera = self.make(self.STREAM)
+            camera.frame()
+            process = camera._process
+            self.assertIsNotNone(process.wait(5))
+            self.assertTrue(cam.is_jpeg(camera.frame()))
+
+    def test_errors_are_reported(self):
+        with self.assertRaisesRegex(cam.CameraError, "找不到"):
+            self.make("", device=None).frame()
+        with self.assertLogs("camera", "WARNING") as logs, \
+                self.assertRaisesRegex(cam.CameraError, "中斷"):
+            self.make("sys.exit('Device busy')").frame()
+        self.assertIn("Device busy", logs.output[0])
+        with patch.object(config, "CAMERA_TIMEOUT", 0.3), \
+                self.assertRaisesRegex(cam.CameraError, "沒有傳回畫面"):
+            self.make("time.sleep(30)").frame()
+
+    def test_missing_ffmpeg(self):
+        camera = self.make("")
+        with patch.object(cam, "camera_command", return_value=["no-such-program"]), \
+                self.assertRaisesRegex(cam.CameraError, "ffmpeg"):
+            camera.frame()
+
+
+class PhotoTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patcher = patch.object(cam, "PHOTO_DIR", Path(folder.name) / "photos")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        controller = WateringController(FakeSensor(80), FakePump(), (DRY, WET))
+        self.web = create_app([controller], camera=cam.SimulatedCamera()).test_client()
+
+    def post(self, data, number=1):
+        return self.web.post(f"/api/pots/{number}/photo", data=data,
+                             content_type="image/jpeg").status_code
+
+    def test_take_and_replace_photo(self):
+        self.assertEqual(self.web.get("/api/pots/1/photo").status_code, 404)
+        frame = self.web.get("/api/camera/frame")
+        self.assertEqual(frame.mimetype, "image/jpeg")
+        for data in (frame.data, JPEG):
+            self.assertEqual(self.post(data), 200)
+            with self.web.get("/api/pots/1/photo") as saved:
+                self.assertEqual(saved.data, data)
+
+    def test_bad_photo_keeps_the_old_one(self):
+        self.post(JPEG)
+        with patch.object(config, "MAX_PHOTO_BYTES", 100):
+            self.assertEqual([self.post(d) for d in (b"", b"<html>", JPEG * 50)], [400] * 3)
+        self.assertEqual(self.post(JPEG, number=2), 404)
+        with self.web.get("/api/pots/1/photo") as saved:
+            self.assertEqual(saved.data, JPEG)
+
+    def test_camera_error_reaches_the_page(self):
+        with patch.object(cam.SimulatedCamera, "frame", side_effect=cam.CameraError("沒接好")):
+            r = self.web.get("/api/camera/frame")
+        self.assertEqual((r.status_code, r.get_json()["message"]), (503, "沒接好"))
 
 
 if __name__ == "__main__":

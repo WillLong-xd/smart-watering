@@ -239,6 +239,16 @@ class WebTest(unittest.TestCase):
             c.step()
         self.assertEqual([len(c._pump.runs) for c in self.controllers], [1, 1])
 
+    def test_page_matches_number_of_pots(self):
+        """只有一盆時不顯示「全部澆水一次」，兩盆時才顯示。"""
+        pots = [{"name": "植物 1", "channel": 0, "pump_pin": 17},
+                {"name": "植物 2", "channel": 1, "pump_pin": 27}]
+        for count in (1, 2):
+            with self.subTest(count=count), patch.object(config, "POTS", pots[:count]):
+                page = self.web.get("/").get_data(as_text=True)
+                self.assertEqual("植物 2" in page, count == 2)
+                self.assertEqual('id="waterAll"' in page, count == 2)
+
     def test_stop_affects_all_pots(self):
         self.web.post("/api/stop")
         self.assertEqual([s["auto"] for s in self.web.get("/api/status").get_json()], [False, False])

@@ -67,6 +67,7 @@ def find_usb_camera():
 def camera_command(device):
     # 讀取攝影機的 MJPEG 格式才有足夠的幀數；重新編碼可確保每張都是瀏覽器能開的完整 JPEG
     return ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "v4l2", "-input_format", "mjpeg",
+            "-framerate", str(config.CAMERA_FPS),  # 只拿需要的張數，減少 USB 傳輸量
             "-video_size", f"{config.CAMERA_WIDTH}x{config.CAMERA_HEIGHT}", "-i", device,
             "-vf", f"fps={config.CAMERA_FPS}", "-q:v", "4", "-f", "mjpeg", "-"]
 

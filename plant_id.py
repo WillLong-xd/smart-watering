@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 KEY_FILE = Path(__file__).with_name("gemini_key.txt")
 PLANT_FILE = Path(__file__).with_name("plants.json")
 API = "https://generativelanguage.googleapis.com/v1beta/models"
+TIMEOUT = "timeout"
 MAX_NAME = 40  # 植物名稱的字數上限
 
 PROMPT = """辨識照片中的主要植物。
@@ -40,7 +41,8 @@ SCHEMA = {
 
 
 class IdentifyError(Exception):
-    """辨識失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼。"""
+    """辨識失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼，
+    等不到回應時是 TIMEOUT，其他情況是 None。"""
 
     def __init__(self, message, code=None):
         super().__init__(message)
@@ -108,7 +110,11 @@ def call_gemini(url, key, body=None):
         else:
             message = f"Gemini 無法處理這個要求（錯誤 {exc.code}）"
         raise IdentifyError(message, exc.code) from exc
-    except (OSError, http.client.HTTPException) as exc:  # 包含逾時與沒有網路
+    except (OSError, http.client.HTTPException) as exc:
+        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+            log.warning("Gemini 超過 %s 秒沒有回應：%s", config.GEMINI_TIMEOUT, exc)
+            raise IdentifyError("Gemini 太久沒有回應，可能是 Google 忙碌或網路太慢。"
+                                "請過幾分鐘再試，或先手動輸入名稱", TIMEOUT) from exc
         log.warning("無法連線到 Gemini：%s", exc)
         raise IdentifyError("無法連線到 Gemini，請確認樹莓派有連上網路") from exc
     except ValueError as exc:  # 金鑰含有不合法的字元，或回應不是 JSON
@@ -116,16 +122,17 @@ def call_gemini(url, key, body=None):
 
 
 def generate(key, body):
-    """請模型回答。忙碌時稍後再試一次，仍不行或額度用完就改用備用模型。"""
+    """請模型回答。忙碌時稍後再試一次；仍不行、逾時或額度用完就改用備用模型。"""
     for model in (config.GEMINI_MODEL, config.GEMINI_BACKUP_MODEL):
         for last_try in (False, True):
             try:
                 return call_gemini(f"{API}/{model}:generateContent", key, body)
             except IdentifyError as exc:
                 error = exc
-            busy = error.code is not None and error.code >= 500
-            if not busy and error.code not in (404, 429):
+            busy = isinstance(error.code, int) and error.code >= 500
+            if not busy and error.code not in (404, 429, TIMEOUT):
                 raise error  # 金鑰錯誤或沒有網路，換模型也沒有用
+            log.warning("模型 %s 沒有完成辨識，繼續嘗試", model)
             if not busy or last_try:
                 break
             time.sleep(config.GEMINI_RETRY_SECONDS)
@@ -151,8 +158,10 @@ class GeminiIdentifier:
                                  "data": base64.b64encode(photo).decode()}},
                 {"text": prompt},
             ]}],
-            "generationConfig": {"responseFormat": {
-                "text": {"mimeType": "APPLICATION_JSON", "schema": SCHEMA}}},
+            "generationConfig": {
+                "thinkingConfig": {"thinkingLevel": "low"},
+                "responseFormat": {"text": {"mimeType": "APPLICATION_JSON", "schema": SCHEMA}},
+            },
         })
         return parse_reply(reply)
 

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import camera as cam
 import config
+import demo
 from app import create_app, pot_name, setup_options
 from controller import WateringController
 import hardware
@@ -1113,6 +1114,148 @@ class WikiTest(unittest.TestCase):
             with patch("urllib.request.urlopen", side_effect=replies), patch("time.sleep"), \
                     self.assertLogs("plant_wiki", "WARNING"), self.assertRaises(plant_wiki.WikiError):
                 plant_wiki.fetch_article("zh", "a")
+
+
+class DemoTest(unittest.TestCase):
+    """展示按鈕只假造硬體與網路，訊息要由原本的程式產生。"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for module, name, value in ((cam, "PHOTO_DIR", Path(folder.name)),
+                                    (plant_id, "PLANT_FILE", Path(folder.name) / "plants.json"),
+                                    (config, "GEMINI_RETRY_SECONDS", 0)):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.now = 1000.0
+        self.soil, self.pump = demo.DemoSoil(0), FakePump()
+        self.c = WateringController(self.soil, self.pump, (DRY, WET), lambda: self.now)
+        self.demo = demo.Demo([self.c])
+        self.addCleanup(self.demo.close)
+        self.web = create_app([self.c], True, self.demo.camera, self.demo.identifier, self.demo).test_client()
+        cam.save_photo(0, JPEG)
+        plant_id.save_plant(0, "橡皮樹")
+
+    def press(self, key):
+        reply = self.web.post("/api/demo", json={"key": key})
+        self.assertEqual(reply.status_code, 200, reply.json)
+        return reply.json
+
+    def step(self, times=1, seconds=config.READ_INTERVAL):
+        for _ in range(times):
+            self.now += seconds
+            self.c.step()
+        return self.c.status()
+
+    def test_not_available_on_real_hardware(self):
+        web = create_app([self.c]).test_client()
+        self.assertEqual(web.post("/api/demo", json={"key": "raw_high"}).status_code, 404)
+        self.assertNotIn("異常展示", web.get("/").text)
+        self.assertIn("異常展示", self.web.get("/").text)
+
+    def test_bad_requests(self):
+        for body in ({}, {"key": "nothing"}, {"key": []}, {"key": "wet", "pot": 2}, []):
+            self.assertEqual(self.web.post("/api/demo", json=body).status_code, 400)
+
+    def test_sensor_faults_are_detected_and_recover(self):
+        for key, text in (("raw_high", "1023 超出"), ("raw_low", "0 超出"), ("loose", "跳動過大"),
+                          ("spi", "感測器異常")):
+            self.press(key)
+            status = self.step()
+            self.assertIn(text, status["error"])
+            self.assertTrue(status["fault"])
+            self.assertIn("感測器異常", status["events"][0]["text"])
+            self.assertEqual(sum("感測器異常" in e["text"] for e in status["events"]), 1)
+            self.c._events.clear()
+        self.press(None)
+        self.assertIsNone(self.step(config.RECOVERY_READS)["error"])
+        self.press("crash")
+        with self.assertRaises(RuntimeError):
+            self.step()
+
+    def test_no_water_locks_and_reset_unlocks(self):
+        self.c.set_auto(False)
+        soak = config.SOAK_SECONDS
+        self.press("no_water")
+        self.assertTrue(self.step(config.MAX_AUTO_TRIES + 1)["locked"])
+        self.assertEqual(len(self.pump.runs), config.MAX_AUTO_TRIES)
+        self.press(None)
+        self.assertEqual(config.SOAK_SECONDS, soak)
+        self.assertFalse(self.step()["locked"])
+        self.assertEqual(len(self.pump.runs), config.MAX_AUTO_TRIES)
+
+    def test_dry_and_wet(self):
+        self.press("wet")
+        self.assertTrue(self.step()["too_wet"])
+        self.assertFalse(self.c.request_manual()[0])
+        self.press("dry")
+        self.step()
+        self.assertEqual(len(self.pump.runs), 1)
+
+    def test_calibration_faults(self):
+        self.press("uncalibrated")
+        self.assertFalse(self.c.status()["calibrated"])
+        self.press("cal_read")
+        self.assertIn("量測失敗", self.step()["calibration"]["error"])
+        self.press("cal_diff")
+        self.step(config.CALIBRATION_READS)
+        self.c.measure_calibration()
+        self.assertIn("明顯大於", self.step(config.CALIBRATION_READS)["calibration"]["error"])
+        self.press(None)
+        status = self.c.status()
+        self.assertIsNone(status["calibration"])
+        self.assertTrue(status["calibrated"] and status["auto"])
+
+    def test_camera_faults(self):
+        for key, text in (("cam_missing", "找不到攝影機"), ("cam_drop", "中斷"), ("cam_ffmpeg", "缺少 ffmpeg"),
+                          ("cam_frozen", "沒有傳回畫面")):
+            self.press(key)
+            with patch.object(config, "CAMERA_TIMEOUT", 0.3 if key == "cam_frozen" else 5):
+                reply = self.web.get("/api/camera/frame")
+            self.assertEqual(reply.status_code, 503)
+            self.assertIn(text, reply.json["message"])
+        self.press(None)
+        self.assertEqual(self.web.get("/api/camera/frame").status_code, 200)
+
+    def test_gemini_faults(self):
+        with patch.object(demo.time, "sleep"):
+            for key, text in (("ai_no_key", "尚未設定"), ("ai_bad_key", "金鑰無法使用"), ("ai_quota", "額度"),
+                              ("ai_busy", "忙碌中"), ("ai_timeout", "太久沒有回應"), ("ai_network", "無法連線"),
+                              ("ai_model", "找不到設定的"), ("ai_rejected", "錯誤 400"), ("ai_garbled", "沒有得到")):
+                self.press(key)
+                for path in ("identify", "care"):
+                    reply = self.web.post(f"/api/pots/1/{path}", json={})
+                    self.assertEqual(reply.status_code, 503)
+                    self.assertIn(text, reply.json["message"])
+        self.press("ai_no_plant")
+        self.assertFalse(self.web.post("/api/pots/1/identify", json={}).json["found"])
+        self.press("ai_unsure")
+        self.assertEqual(self.web.post("/api/pots/1/identify", json={}).json["confidence"], "low")
+        self.press("care_unknown")
+        self.assertIn("不認識", self.web.post("/api/pots/1/care").json["message"])
+        self.press("care_no_limits")
+        self.assertIsNone(self.web.post("/api/pots/1/care").json["care"]["limits"])
+        self.press("care_wiki")
+        self.assertTrue(self.web.post("/api/pots/1/care").json["care"]["limits"]["offline"])
+        self.press(None)
+        self.assertTrue(self.web.post("/api/pots/1/care").json["care"]["limits"]["sources"])
+
+    def test_offline_and_storage(self):
+        self.press("offline")
+        self.assertEqual(self.web.get("/api/status").status_code, 503)
+        self.press("storage")
+        self.assertEqual(self.web.get("/api/status").status_code, 200)
+        self.assertEqual(self.web.post("/api/pots/1/photo", data=JPEG).status_code, 500)
+        self.assertEqual(self.web.post("/api/pots/1/name", json={"name": "小綠"}).status_code, 500)
+        self.press(None)
+        self.assertEqual(self.web.post("/api/pots/1/name", json={"name": "小綠"}).status_code, 200)
+
+    def test_every_button_can_be_pressed_in_any_order(self):
+        for key in demo.SHOW:
+            self.press(key)
+        self.press(None)
+        self.assertEqual((self.soil.fault, self.soil.held), (None, None))
 
 
 if __name__ == "__main__":

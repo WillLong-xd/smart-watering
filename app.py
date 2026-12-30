@@ -18,14 +18,15 @@ import config
 import plant_id
 import voice
 from controller import WateringController
-from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration, save_calibration
+from demo import SHOW, Demo, DemoSoil
+from hardware import Pump, SoilSensor, load_calibration, save_calibration
 
 
 def pot_name(pot):
     return plant_id.display_name(pot["channel"], pot["name"])
 
 
-def create_app(controllers, simulate=False, camera=None, identifier=None):
+def create_app(controllers, simulate=False, camera=None, identifier=None, demo=None):
     camera = camera or cam.Camera()
     identifier = identifier or plant_id.GeminiIdentifier()
     app = Flask(__name__)
@@ -55,7 +56,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         plants = [{"name": pot_name(p), "nickname": plant_id.load_nickname(p["channel"]),
                    "has_photo": cam.photo_path(p["channel"]).exists(),
                    "species": species.get(f"CH{p['channel']}")} for p in config.POTS]
-        return render_template("index.html", simulate=simulate, plants=plants,
+        return render_template("index.html", simulate=simulate, demo=demo, plants=plants,
                                has_camera=camera.available(),
                                can_identify=identifier.available(),
                                max_name=plant_id.MAX_NAME, max_ask=voice.MAX_TEXT,
@@ -285,7 +286,32 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         auto = controller.status()["auto"]
         return jsonify(ok=True, message="設定完成，自動澆水目前為" + ("開啟" if auto else "關閉"))
 
+    if demo:
+        add_demo(app, demo)
     return app
+
+
+def add_demo(app, demo):
+    """異常展示的按鈕；只有模擬模式會呼叫，接真實硬體時沒有這個網址。"""
+    @app.before_request
+    def pretend_offline():
+        if demo.offline() and request.path.startswith("/api/") and request.path != "/api/demo":
+            abort(503)
+
+    @app.post("/api/demo")
+    def start_demo():
+        """key 是狀況的代號，null 代表恢復正常。"""
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        key, number = data.get("key", ""), data.get("pot", 1)
+        if key is None:
+            ok, message = demo.reset()
+            return jsonify(ok=ok, message=message)
+        if (not isinstance(key, str) or key not in SHOW
+                or type(number) is not int or not 1 <= number <= len(demo.controllers)):
+            return jsonify(ok=False, message="沒有這種狀況"), 400
+        ok, message = demo.start(key, number)
+        return jsonify(ok=ok, message=message, show=SHOW[key]), 200 if ok else 409
 
 
 def setup_options(channel):
@@ -301,7 +327,7 @@ def build_controllers(simulate):
         config.READ_INTERVAL = 1
         config.SOAK_SECONDS = 10
         rates = config.SIM_DRY_RATES
-        soils = [SimulatedSoil(rates[i % len(rates)]) for i in range(len(config.POTS))]
+        soils = [DemoSoil(rates[i % len(rates)]) for i in range(len(config.POTS))]
         return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=pot_name(p),
                                    **setup_options(p["channel"]))
                 for p, soil in zip(config.POTS, soils)]
@@ -329,15 +355,18 @@ def main():
         cam.PHOTO_DIR = Path(tempfile.mkdtemp(prefix="smart-watering-"))
         plant_id.PLANT_FILE = cam.PHOTO_DIR / "plants.json"
     controllers = build_controllers(args.simulate)
-    camera = cam.SimulatedCamera() if args.simulate else cam.Camera()
-    identifier = plant_id.SimulatedIdentifier() if args.simulate else plant_id.GeminiIdentifier()
+    demo = Demo(controllers) if args.simulate else None
+    camera = demo.camera if demo else cam.Camera()
+    identifier = demo.identifier if demo else plant_id.GeminiIdentifier()
     for controller in controllers:
         controller.start()
-    app = create_app(controllers, args.simulate, camera, identifier)
+    app = create_app(controllers, args.simulate, camera, identifier, demo)
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")
     try:
         app.run(host=config.HOST, port=config.PORT, threaded=True)
     finally:
+        if demo:
+            demo.close()
         for controller in controllers:
             controller.emergency_stop()  # 先讓所有水泵停下，再逐一收尾
         for controller in controllers:

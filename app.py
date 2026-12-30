@@ -15,7 +15,6 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 import camera as cam
 import config
-import https_server
 import plant_id
 import voice
 from controller import WateringController
@@ -30,7 +29,6 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     camera = camera or cam.Camera()
     identifier = identifier or plant_id.GeminiIdentifier()
     app = Flask(__name__)
-    app.config["HTTPS_PORT"] = None  # HTTPS 開啟成功後由 main() 填入
 
     def pot(number):
         """網址中的編號從 1 開始。"""
@@ -58,7 +56,6 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
                                can_identify=identifier.available(),
                                max_name=plant_id.MAX_NAME, max_ask=voice.MAX_TEXT,
                                max_tries=config.MAX_AUTO_TRIES,
-                               https_port=app.config["HTTPS_PORT"],
                                species=[p["species"] for p in plants],
                                profiles=config.MOISTURE_PROFILES,
                                cares=[(p["species"] or {}).get("care") for p in plants])
@@ -82,12 +79,12 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
 
     @app.post("/api/pots/<int:number>/ask")
     def ask(number):
-        """處理說出或輸入的一句話；停止、澆水與查濕度不需要網路。"""
+        """處理輸入的一句話；停止、澆水與查濕度不需要網路。"""
         controller = pot(number)
         data = request.get_json(silent=True)
         text = data.get("text") if isinstance(data, dict) else None
         if not isinstance(text, str) or not text.strip() or len(text) > voice.MAX_TEXT:
-            return jsonify(ok=False, message=f"請說 1 到 {voice.MAX_TEXT} 個字"), 400
+            return jsonify(ok=False, message=f"請輸入 1 到 {voice.MAX_TEXT} 個字"), 400
         status = controller.status()
         pumping = any(c.status()["pumping"] for c in controllers)
         # 先只用記憶體裡的名稱判斷是不是停止，不讀檔案
@@ -323,9 +320,6 @@ def main():
     app = create_app(controllers, args.simulate, camera, identifier)
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")
     try:
-        if https_server.start(app, config.HOST, config.HTTPS_PORT):
-            app.config["HTTPS_PORT"] = config.HTTPS_PORT
-            print(f"語音按鈕用的網頁：https://localhost:{config.HTTPS_PORT}（按網頁上的「按一下說話」會自動前往）")
         app.run(host=config.HOST, port=config.PORT, threaded=True)
     finally:
         for controller in controllers:

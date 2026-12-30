@@ -85,9 +85,6 @@
   #askPot { width: 100%; min-height: 48px; margin-top: 8px; padding: 0 8px; border: 1px solid #8b988e; border-radius: 8px; background: #fff; font: inherit; }
   #ask p { margin: 0; }
   #ask #answerBox { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; margin-top: 10px; }
-  #talk { margin-top: 8px; }
-  #talk.listening { background: #a5331b; }
-  #talkNote { margin-top: 8px; }
   #answer { display: block; font-size: 1.125rem; overflow-wrap: anywhere; }
   #question { overflow-wrap: anywhere; }
   #ask .sound { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 6px; font-weight: normal; cursor: pointer; }
@@ -115,17 +112,15 @@
   {% endif %}
 
   <section id="ask">
-    <label for="askText">用說的或打字</label>
+    <label for="askText">輸入指令或問題</label>
     {% if plants|length > 1 %}
     <select id="askPot" aria-label="要對哪一盆說">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
     {% endif %}
-    <button id="talk" class="primary" type="button">按一下說話</button>
-    <p id="talkNote" role="status" hidden></p>
     <form id="askForm">
       <input id="askText" maxlength="{{ max_ask }}" placeholder="例如：現在濕度多少" autocomplete="off" enterkeyhint="send" required>
       <button id="askSend" class="primary">送出</button>
     </form>
-    <p class="muted">按上面的按鈕說話，說完會自動送出，也可以打字。可以說「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
+    <p class="muted">可以輸入「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
     <p id="answerBox" role="status" hidden><span id="question" class="muted"></span><strong id="answer"></strong></p>
     <label class="sound"><input id="sound" type="checkbox"><span>唸出操作結果與異常提醒</span></label>
     <p id="soundNote" class="muted" hidden></p>
@@ -164,16 +159,6 @@
   {% endfor %}
   </div>
 </main>
-
-<dialog id="secure" aria-labelledby="secureTitle">
-  <h2 id="secureTitle">切換到可以用麥克風的網頁</h2>
-  <p>瀏覽器只准 HTTPS 網頁使用麥克風，所以要換到樹莓派的另一個網址。</p>
-  <p><strong>接下來會看到紅色的「連線不是私人連線」警告。</strong>這是因為憑證由你的樹莓派自己產生。請確認網址是 <strong id="secureHost"></strong>，再按「進階」，然後按「繼續前往」。</p>
-  <p>換過去之後，再按一次「按一下說話」，並允許使用麥克風。</p>
-  <p class="muted">說話的聲音通常會由瀏覽器傳給 Google 等語音服務轉成文字，不會經過樹莓派。</p>
-  <button id="goSecure" class="primary">前往</button>
-  <button id="closeSecure" class="plain">取消</button>
-</dialog>
 
 <dialog id="camera" aria-labelledby="cameraTitle">
   <h2 id="cameraTitle"></h2>
@@ -390,8 +375,8 @@ pots.forEach((pot, i) => {
     calibrate(states[i].calibration?.step === "done" ? "finish" : "measure");
 });
 
-// ---- 用說的 ----
-// 文字由手機鍵盤的語音輸入產生，回答由手機內建的朗讀功能唸出來，都不需要 HTTPS。
+// ---- 輸入指令與朗讀 ----
+// 回答由手機內建的朗讀功能唸出來。
 const SOUND_KEY = "soundOff";
 const canSpeak = "speechSynthesis" in window;
 const ALERT_MS = 60000;  // 超過這個時間還沒唸出來的提醒就不再唸
@@ -400,7 +385,7 @@ const utterances = new Set();  // 唸完前要留著，否則有些瀏覽器會�
 
 // 按鈕與問題的回答：打斷前一句，馬上唸
 function speak(text) {
-  if (!canSpeak || !$("sound").checked || listening) return;
+  if (!canSpeak || !$("sound").checked) return;
   if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
   utter(text);
   replayAlerts();
@@ -411,7 +396,7 @@ function speakAlert(text) {
   if (!canSpeak || !$("sound").checked) return;
   const alert = {text, at: Date.now()};
   alerts.push(alert);
-  if (!listening) utterAlert(alert);  // 正在聽使用者說話時先等，不要把自己的聲音錄進去
+  utterAlert(alert);
 }
 
 function utterAlert(alert) {
@@ -482,7 +467,7 @@ $("sound").onchange = () => {
 };
 
 function showAnswer(question, text) {
-  $("question").textContent = `你說：${question}`;
+  $("question").textContent = `你輸入：${question}`;
   $("answer").textContent = text;
   $("answerBox").hidden = false;
 }
@@ -505,78 +490,6 @@ async function ask(text) {
   showAnswer(text, data.message);
   speak(data.message);
 }
-
-// ---- 按一下說話 ----
-// 由瀏覽器把聲音轉成文字，轉好就直接送出。麥克風只有 HTTPS 網頁能用。
-const HTTPS_PORT = {{ https_port|tojson }};
-const SECURE_URL = `https://${location.hostname}:${HTTPS_PORT}/`;
-const SpeechInput = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-const TALK_ERRORS = {
-  "not-allowed": "沒有麥克風權限。請按網址列左邊的圖示，把「麥克風」改成允許，再試一次。",
-  "service-not-allowed": "這支裝置不允許語音輸入。請確認 Chrome 和 Google 應用程式有麥克風權限，或改用打字。",
-  "no-speech": "沒有聽到聲音，請再按一次並靠近一點說。",
-  "audio-capture": "找不到麥克風，或麥克風正被其他程式使用。",
-  "network": "語音轉文字需要網際網路，請檢查網路，或改用打字。",
-  "language-not-supported": "這個瀏覽器不支援中文語音輸入，請改用打字。",
-};
-let listening = null;
-
-function talkNote(text) {
-  $("talkNote").textContent = text;
-  $("talkNote").hidden = !text;
-}
-
-function listen() {
-  const recognition = new SpeechInput();
-  let heard = "", error = "";
-  recognition.lang = "zh-TW";
-  recognition.onresult = event => heard = event.results[event.results.length - 1][0].transcript.trim();
-  recognition.onerror = event => error = event.error;
-  recognition.onend = () => {  // 結束時才送出，避免同一句話送出兩次
-    if (listening !== recognition) return;  // 使用者按了取消
-    stopListening();
-    if (heard) ask(heard);
-    else talkNote(TALK_ERRORS[error] ?? (error && error !== "aborted"
-      ? `語音輸入失敗（${error}），請再試一次或改用打字。` : TALK_ERRORS["no-speech"]));
-  };
-  listening = recognition;
-  round++;  // 被打斷的提醒，聽完後再唸
-  if (canSpeak) speechSynthesis.cancel();
-  $("talk").textContent = "正在聽…（再按一下取消）";
-  $("talk").classList.add("listening");
-  talkNote("");
-  try {
-    recognition.start();
-  } catch {
-    stopListening();
-    talkNote("無法開始語音輸入，請再按一次。");
-  }
-}
-
-function stopListening() {
-  listening = null;
-  $("talk").textContent = "按一下說話";
-  $("talk").classList.remove("listening");
-  replayAlerts();
-}
-
-$("talk").onclick = () => {
-  if (listening) {
-    const recognition = listening;
-    stopListening();
-    recognition.abort();
-  } else if (window.isSecureContext) {
-    if (SpeechInput) listen();
-    else talkNote("這個瀏覽器不能語音輸入，請改用 Chrome 開啟，或直接打字。");
-  } else if (HTTPS_PORT) {
-    $("secureHost").textContent = `${location.hostname}:${HTTPS_PORT}`;
-    $("secure").showModal();
-  } else {
-    talkNote("樹莓派沒有成功開啟 HTTPS，所以不能用麥克風。請查看終端機的訊息，或先用打字。");
-  }
-};
-$("goSecure").onclick = () => location.href = SECURE_URL;
-$("closeSecure").onclick = () => $("secure").close();
 
 // ---- 攝影機視窗 ----
 // 不斷抓取最新的一張畫面；按下拍照就停在眼前這張，確認後才儲存。

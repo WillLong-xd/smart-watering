@@ -1,15 +1,15 @@
-"""聽懂網頁「用說的」輸入框的文字：停止、澆水、查濕度都在這裡判斷，不需要網路。
+"""看懂網頁輸入框的文字：停止、澆水、查濕度都在這裡判斷，不需要網路。
 
 安全原則：
 - 停止最優先，寧可多停一次，也不要漏掉。
-- 只有整句都是澆水指令才會澆水；只要像問句或聽不懂，就不澆。
+- 只有整句都是澆水指令才會澆水；只要像問句或看不懂，就不澆。
 - 其他問題才交給 Gemini，而且它的回答只會顯示與唸出來，不能操作水泵。
 """
 import re
 
 MAX_TEXT = 200  # 一次最多幾個字
 
-HELP = "我沒有澆水。要澆水請說「幫我澆水」，要停止請說「停止澆水」。"
+HELP = "我沒有澆水。要澆水請輸入「幫我澆水」，要停止請輸入「停止澆水」。"
 AUTO_HELP = "我沒有更改設定。要開啟自動澆水，請按卡片上「自動澆水」旁邊的按鈕。"
 
 NOT_STOP = re.compile("(?:不要|別|不用|不必)停")
@@ -65,7 +65,7 @@ def is_status(text, names):
 def understand(text, names=(), pumping=False):
     """回傳 "stop"、"water"、"status"、"question"、"auto" 或 "unclear"。
 
-    names 是目前這盆植物的名稱，讓「幫黃金葛澆水」也聽得懂。
+    names 是目前這盆植物的名稱，讓「幫黃金葛澆水」也看得懂。
     """
     text = normalize(text)
     if pumping and STOP.search(text) and not NOT_STOP.search(text):
@@ -106,9 +106,9 @@ def describe(s):
     if s["soak_remaining"]:
         return text + "剛澆過水，正在等水滲透。"
     if not s["auto"]:
-        return text + "自動澆水是關閉的，要澆水請說「幫我澆水」。"
+        return text + "自動澆水是關閉的，要澆水請輸入「幫我澆水」。"
     if s["waiting"]:
-        return text + "植物設定還沒完成，所以不會自動澆水。要澆水請說「幫我澆水」。"
+        return text + "植物設定還沒完成，所以不會自動澆水。要澆水請輸入「幫我澆水」。"
     return text + "系統會自動澆水。"
 
 

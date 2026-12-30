@@ -78,6 +78,10 @@
   #resultName { display: block; font-size: 1.25rem; }
   #manual { border-top: 1px solid #d9e0d5; margin: 14px 0 8px; padding-top: 12px; }
   #manual input, #renameForm input { width: 100%; min-height: 48px; margin: 6px 0 8px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
+  .soundBox { margin-bottom: 8px; }
+  .soundBox p { margin: 0; }
+  .pot #ask { border-top: 1px solid #d9e0d5; margin-top: 16px; padding: 14px 0 6px; }
+  .multi #ask { margin: 0; }
   #ask label { font-weight: 600; }
   #ask form { display: flex; gap: 8px; margin: 8px 0; }
   #askText { flex: 1; min-width: 0; min-height: 48px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
@@ -87,7 +91,7 @@
   #ask #answerBox { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; margin-top: 10px; }
   #answer { display: block; font-size: 1.125rem; overflow-wrap: anywhere; }
   #question { overflow-wrap: anywhere; }
-  #ask .sound { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 6px; font-weight: normal; cursor: pointer; }
+  .sound { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
   .sound input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: #2f7d4f; }
   dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 0; border-radius: 12px; padding: 16px; color: inherit; }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
@@ -101,6 +105,21 @@
 </style>
 </head>
 <body>
+{# 只有一盆時放在卡片的按鈕下面；兩盆時共用一個，放在卡片下方 #}
+{% macro ask_box() %}
+  <div id="ask">
+    <label for="askText">還需要其他功能，請由文字輸入</label>
+    {% if plants|length > 1 %}
+    <select id="askPot" aria-label="要對哪一盆操作">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
+    {% endif %}
+    <form id="askForm">
+      <input id="askText" maxlength="{{ max_ask }}" placeholder="例如：現在濕度多少" autocomplete="off" enterkeyhint="send" required>
+      <button id="askSend" class="primary">送出</button>
+    </form>
+    <p class="muted">可以輸入「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
+    <p id="answerBox" role="status" hidden><span id="question" class="muted"></span><strong id="answer"></strong></p>
+  </div>
+{% endmacro %}
 <main{% if plants|length > 1 %} class="multi"{% endif %}>
   <h1>智慧植物自動澆水系統 {% if simulate %}<span class="sim">模擬資料</span>{% endif %}</h1>
 
@@ -111,20 +130,10 @@
   <button id="waterAll" class="water" disabled>全部澆水一次</button>
   {% endif %}
 
-  <section id="ask">
-    <label for="askText">輸入指令或問題</label>
-    {% if plants|length > 1 %}
-    <select id="askPot" aria-label="要對哪一盆說">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
-    {% endif %}
-    <form id="askForm">
-      <input id="askText" maxlength="{{ max_ask }}" placeholder="例如：現在濕度多少" autocomplete="off" enterkeyhint="send" required>
-      <button id="askSend" class="primary">送出</button>
-    </form>
-    <p class="muted">可以輸入「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
-    <p id="answerBox" role="status" hidden><span id="question" class="muted"></span><strong id="answer"></strong></p>
+  <div class="soundBox">
     <label class="sound"><input id="sound" type="checkbox"><span>唸出操作結果與異常提醒</span></label>
     <p id="soundNote" class="muted" hidden></p>
-  </section>
+  </div>
 
   <div class="pots">
   {% for plant in plants %}
@@ -152,12 +161,14 @@
       <button class="calNext"></button>
       <button class="calCancel plain">取消校正</button>
     </div>
+    {% if plants|length == 1 %}{{ ask_box() }}{% endif %}
     <h3>最近紀錄</h3>
     <ul class="events"></ul>
   </section>
   </div>
   {% endfor %}
   </div>
+  {% if plants|length > 1 %}<section>{{ ask_box() }}</section>{% endif %}
 </main>
 
 <dialog id="camera" aria-labelledby="cameraTitle">

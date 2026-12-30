@@ -240,7 +240,7 @@ class CalibrationTest(unittest.TestCase):
 
 
 class FirstUseTest(unittest.TestCase):
-    """拍好植物照片之前不能自動澆水。"""
+    """植物設定全部完成之前不能自動澆水。"""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -263,15 +263,21 @@ class FirstUseTest(unittest.TestCase):
         self.c.step()
         return len(self.pump.runs)
 
-    def test_photo_starts_auto_watering_and_is_remembered(self):
-        self.assertEqual(self.runs(), 0)
-        self.assertTrue(self.c.status()["waiting"])
-        self.web.post("/api/pots/1/photo", data=b"bad", content_type="image/jpeg")
+    def test_photo_and_identification_alone_do_not_start_watering(self):
+        """拍照後、辨識失敗、辨識成功但還沒確認、重新啟動，都不能開始澆水。"""
         self.assertEqual(self.runs(), 0)
         self.web.post("/api/pots/1/photo", data=JPEG, content_type="image/jpeg")
-        self.assertEqual(self.runs(), 1)
+        self.assertEqual(self.runs(), 0)
+        found = {"found": True, "name": "黃金葛", "scientific_name": "", "confidence": "high"}
+        for result, code in ((plant_id.IdentifyError("忙碌"), 503), (found, 200)):
+            with patch.object(plant_id.GeminiIdentifier, "identify", side_effect=[result]):
+                self.assertEqual(self.web.post("/api/pots/1/identify", json={}).status_code, code)
+            self.assertEqual(self.runs(), 0)
         self.start()
-        self.assertEqual(self.runs(), 1)
+        self.assertEqual(self.runs(), 0)
+        self.assertTrue(self.c.status()["waiting"])
+        self.assertEqual(self.web.post("/api/pots/1/plant", json={"name": " "}).status_code, 400)
+        self.assertEqual(self.runs(), 0)
 
     def test_plant_name_or_skip_also_starts_and_is_remembered(self):
         for path, body in (("plant", {"name": "虎尾蘭"}), ("auto", {"enabled": True})):
@@ -284,7 +290,7 @@ class FirstUseTest(unittest.TestCase):
             plant_id.PLANT_FILE.unlink(missing_ok=True)
             self.start()
 
-    def test_emergency_stop_still_wins_after_photo(self):
+    def test_emergency_stop_still_wins_after_setup(self):
         self.c.emergency_stop()
         self.c.finish_setup()
         self.assertEqual(self.runs(), 0)
@@ -477,6 +483,23 @@ for i in range(1000):
                 self.assertRaisesRegex(cam.CameraError, "沒有傳回畫面"):
             self.make("time.sleep(30)").frame()
 
+    def test_recovers_after_usb_disconnect(self):
+        """實測遇到的情況：C270 播放途中斷線，拔插後要能繼續。"""
+        noise = "[mjpeg @ 0x1] unable to decode APP fields: Invalid data\\n"
+        camera = self.make(f"out.write({JPEG!r}); out.flush(); time.sleep(0.3)\n"
+                           f"sys.exit('{noise}ioctl(VIDIOC_DQBUF): No such device')")
+        with self.assertLogs("camera", "WARNING") as logs:
+            self.assertEqual(camera.frame(), JPEG)
+            deadline = time.monotonic() + 5
+            while camera._process and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertIn("No such device", logs.output[0])
+        self.assertNotIn("APP fields", logs.output[0])
+        with patch.object(cam, "find_usb_camera", return_value=None), \
+                self.assertRaisesRegex(cam.CameraError, "找不到"):
+            camera.frame()
+        self.assertEqual(camera.frame(), JPEG)
+
     def test_missing_ffmpeg(self):
         camera = self.make("")
         with patch.object(cam, "camera_command", return_value=["no-such-program"]), \
@@ -546,7 +569,8 @@ class IdentifyTest(unittest.TestCase):
         """假裝 Gemini 回應 reply（例外或 JSON），回傳 (狀態碼, 結果, 送出的要求)。"""
         if not isinstance(reply, Exception):
             reply = io.BytesIO(json.dumps(reply).encode())
-        with patch("urllib.request.urlopen", side_effect=[reply]) as urlopen:
+        with patch("urllib.request.urlopen", side_effect=[reply] * 4) as urlopen, \
+                patch.object(config, "GEMINI_RETRY_SECONDS", 0):
             r = self.web.post("/api/pots/1/identify", json=body or {})
         return r.status_code, r.get_json(), urlopen.call_args
 
@@ -590,6 +614,32 @@ class IdentifyTest(unittest.TestCase):
                 self.assertEqual(code, 503)
                 self.assertIn(expected, data["message"])
                 self.assertNotIn("secret", "".join(logs.output))
+
+    def test_busy_model_is_retried_then_replaced(self):
+        def http(code):
+            return urllib.error.HTTPError("url", code, "", {}, io.BytesIO())
+        main, backup = config.GEMINI_MODEL, config.GEMINI_BACKUP_MODEL
+        cases = [([503], [main, main]), ([503, 503], [main, main, backup]), ([429], [main, backup]),
+                 ([404], [main, backup]), ([503, 503, 503], [main, main, backup, backup])]
+        self.set_up_photo_and_key()
+        for codes, models in cases:
+            answer = io.BytesIO(json.dumps(self.gemini(self.ANSWER)).encode())
+            with self.subTest(codes=codes), self.assertLogs("plant_id", "WARNING"), \
+                    patch("time.sleep") as sleep, \
+                    patch("urllib.request.urlopen", side_effect=[*map(http, codes), answer]) as urlopen:
+                r = self.web.post("/api/pots/1/identify", json={})
+                self.assertEqual(r.get_json()["name"], "黃金葛")
+                used = [c.args[0].full_url.split("/")[-1].split(":")[0] for c in urlopen.call_args_list]
+                self.assertEqual(used, models)
+                self.assertLessEqual(sleep.call_count, 2)
+
+    def test_no_retry_when_it_cannot_help(self):
+        self.set_up_photo_and_key()
+        for error in (urllib.error.HTTPError("url", 403, "", {}, io.BytesIO()), TimeoutError()):
+            with self.assertLogs("plant_id", "WARNING"), \
+                    patch("urllib.request.urlopen", side_effect=error) as urlopen:
+                self.web.post("/api/pots/1/identify", json={})
+                self.assertEqual(urlopen.call_count, 1)
 
     def test_no_plant_in_photo(self):
         self.set_up_photo_and_key()

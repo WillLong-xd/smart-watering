@@ -37,8 +37,8 @@ def skip_path(channel):
     return PHOTO_DIR / f"CH{channel}.skipped"
 
 
-def skip_photo(channel):
-    """記住使用者選擇不拍照，例如沒有攝影機。"""
+def skip_setup(channel):
+    """記住使用者選擇略過拍照與辨識。"""
     PHOTO_DIR.mkdir(exist_ok=True)
     skip_path(channel).touch()
 
@@ -94,7 +94,7 @@ class Camera:
             self._changed.wait_for(
                 lambda: self._frame or self._process is not process, config.CAMERA_TIMEOUT)
             if self._process is not process:
-                raise CameraError("攝影機中斷了，請檢查接線，或確認沒有其他程式正在使用")
+                raise CameraError("攝影機中斷了，正在重新連線。一直沒有畫面時，請重新插拔 USB")
             stalled = time.monotonic() - self._frame_time > config.CAMERA_TIMEOUT
             if not self._frame or stalled:
                 self._stop()
@@ -144,8 +144,10 @@ class Camera:
             with self._changed:
                 if self._process is process:  # 不是我們主動關閉的
                     errors.seek(0)
-                    log.warning("攝影機程式結束：%s",
-                                errors.read().decode(errors="replace").strip()[-500:])
+                    # C270 每張畫面都會出現 APP fields 的警告，不影響使用，所以略過
+                    lines = [line for line in errors.read().decode(errors="replace").splitlines()
+                             if "APP fields" not in line and "message repeated" not in line]
+                    log.warning("攝影機程式結束：%s", "\n".join(lines)[-500:])
                     self._stop()
 
     def _publish(self, process, frame):

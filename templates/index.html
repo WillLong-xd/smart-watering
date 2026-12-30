@@ -152,7 +152,7 @@
     <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
     <button class="water" disabled>手動澆水一次</button>
     <button class="calibrate plain" disabled>校正感測器</button>
-    <button class="shoot plain">{{ "重拍植物照片" if plant.has_photo else "拍攝植物照片" }}</button>
+    <button class="shoot plain">{{ "更換植物照片" if plant.has_photo else "拍攝或匯入照片" }}</button>
     <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
     <div class="cal" hidden>
       <strong class="calTitle"></strong>
@@ -178,9 +178,11 @@
     <img id="cameraImage" alt="攝影機畫面" hidden>
     <p id="cameraStatus" role="status"></p>
   </div>
+  <input id="photoFile" type="file" accept="image/*" aria-label="選擇要匯入的照片" hidden>
   <button id="shutter" class="primary">拍照</button>
   <button id="usePhoto" class="primary" hidden>使用這張照片</button>
   <button id="retake" class="plain" hidden>重新拍攝</button>
+  <button id="importPhoto" class="plain">匯入照片</button>
   <button id="closeCamera" class="plain"></button>
 </dialog>
 
@@ -190,7 +192,7 @@
   <p id="identifyResult" hidden><strong id="resultName"></strong><i id="resultScientific"></i><br><span id="resultConfidence" class="muted"></span></p>
   <button id="acceptPlant" class="primary" hidden>就是這個</button>
   <button id="startIdentify" class="primary"></button>
-  <button id="reshoot" class="plain">重拍照片</button>
+  <button id="reshoot" class="plain">更換照片</button>
   <form id="manual">
     <label for="manualName">或是手動輸入植物名稱</label>
     <input id="manualName" maxlength="{{ max_name }}" placeholder="例如：黃金葛" autocomplete="off" required>
@@ -307,7 +309,7 @@ function render(pot, s) {
   const alerts = [];
   if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
   if (s.waiting && s.auto && !s.calibration) {
-    const next = plants[pots.indexOf(pot)] ? "「照料建議與澆水設定」，選好後按「完成設定」" : `「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」繼續設定`;
+    const next = plants[pots.indexOf(pot)] ? "「照料建議與澆水設定」，選好後按「完成設定」" : `「${q("photo").hidden ? "拍攝或匯入照片" : "辨識植物"}」繼續設定`;
     alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按${next}；不想設定可按「略過設定」。`);
   }
   if (s.error) alerts.push(s.error);
@@ -511,7 +513,8 @@ async function ask(text) {
 // 不斷抓取最新的一張畫面；按下拍照就停在眼前這張，確認後才儲存。
 const SKIP_KEY = "cameraSkipped";  // 這支手機按過「稍後再拍」，就不再自動跳出
 const wait = ms => new Promise(done => setTimeout(done, ms));
-const cam = {pot: 0, blob: null, url: null, run: 0};
+const AIM = "請把攝影機對準植物，再按拍照。也可以按匯入照片。";
+const cam = {pot: 0, blob: null, url: null, run: 0, imported: false};
 
 function showFrame(blob) {
   const old = cam.url;
@@ -522,12 +525,14 @@ function showFrame(blob) {
   if (old) URL.revokeObjectURL(old);
 }
 
-function cameraMode(shot) {
+function cameraMode(shot, imported = false) {
   $("shutter").hidden = shot;
   $("usePhoto").hidden = $("retake").hidden = !shot;
-  $("usePhoto").disabled = $("retake").disabled = false;
+  cam.imported = imported;
+  $("retake").textContent = imported ? "改用攝影機拍攝" : "重新拍攝";
+  $("usePhoto").disabled = $("retake").disabled = $("importPhoto").disabled = false;
   $("cameraHint").textContent = shot ? "照片清楚嗎？植物的葉子要看得清楚，之後才容易辨識。"
-    : "把攝影機對準植物，距離約 40 公分以上才會清楚，再按「拍照」。";
+    : "把攝影機對準植物，距離約 40 公分以上才會清楚，再按「拍照」。也可以按「匯入照片」，選手機或電腦裡的照片。";
 }
 
 async function live() {
@@ -553,7 +558,7 @@ async function live() {
 
 function openCamera(i) {
   cam.pot = i;
-  $("cameraTitle").textContent = `拍攝${names[i]}`;
+  $("cameraTitle").textContent = `${names[i]}的照片`;
   $("closeCamera").textContent = pots[i].querySelector(".photo").hidden ? "稍後再拍" : "取消";
   $("camera").showModal();
   live();
@@ -566,9 +571,67 @@ $("shutter").onclick = () => {
 };
 $("retake").onclick = () => {
   live();
-  speak("請重新拍攝。");
+  speak(AIM);
 };
-const cameraClosed = () => speak($("closeCamera").textContent === "取消" ? "已取消拍照，照片沒有變更。" : "好，之後可以再按拍攝植物照片。");
+
+// ---- 匯入手機或電腦裡的照片 ----
+const IMPORT_SIZE = 1600;  // 縮小後的長邊，辨識夠用，檔案也不會太大
+
+// 重新畫成一張 JPEG：瀏覽器會依拍攝方向轉正，拍攝地點等附加資訊也不會留下
+async function shrinkPhoto(file) {
+  const img = new Image(), url = URL.createObjectURL(file);
+  try {
+    await new Promise((done, failed) => { img.onload = done; img.onerror = failed; img.src = url; });
+    const scale = Math.min(1, IMPORT_SIZE / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    pen.fillStyle = "#fff";  // JPEG 沒有透明，透明的地方補成白色
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(done => canvas.toBlob(done, "image/jpeg", .85));
+    if (!blob) throw new Error("無法轉成 JPEG");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+$("importPhoto").onclick = () => {
+  speak("請選擇一張植物的照片。");
+  $("photoFile").click();
+};
+$("photoFile").addEventListener("cancel", event => {
+  event.stopPropagation();  // 只是沒有選照片，不是要關閉攝影機視窗
+  speak("沒有選擇照片。");
+});
+$("photoFile").onchange = async () => {
+  const file = $("photoFile").files[0];
+  $("photoFile").value = "";  // 才能再選同一張
+  if (!file || !$("camera").open) return;
+  const run = ++cam.run, wasLive = $("usePhoto").hidden;
+  $("shutter").disabled = $("usePhoto").disabled = $("retake").disabled = $("importPhoto").disabled = true;
+  $("cameraImage").hidden = true;
+  $("cameraStatus").textContent = "正在讀取照片…";
+  const blob = await shrinkPhoto(file).catch(() => null);
+  if (run !== cam.run) return;  // 讀取時已關閉視窗
+  $("cameraStatus").textContent = "";
+  if (blob) {
+    showFrame(blob);
+    cameraMode(true, true);
+    speak("照片匯入好了。照片清楚的話，請按使用這張照片。");
+    return;
+  }
+  // 讀不出來就回到原本的畫面
+  if (wasLive) live();
+  else {
+    $("cameraImage").hidden = false;
+    cameraMode(true, cam.imported);
+  }
+  $("cameraHint").textContent = "這個檔案讀不出來，請改選 JPG 或 PNG 格式的照片。";
+  speak($("cameraHint").textContent);
+};
+const cameraClosed = () => speak($("closeCamera").textContent === "取消" ? "已取消，照片沒有變更。" : "好，之後可以再按拍攝或匯入照片。");
 $("closeCamera").onclick = () => { $("camera").close(); cameraClosed(); };
 $("camera").addEventListener("cancel", cameraClosed);  // 按手機的返回鍵
 $("camera").addEventListener("close", () => {
@@ -578,7 +641,7 @@ $("camera").addEventListener("close", () => {
 });
 $("usePhoto").onclick = async () => {
   const run = cam.run, pot = pots[cam.pot], path = `/api/pots/${cam.pot + 1}/photo`;
-  $("usePhoto").disabled = $("retake").disabled = true;
+  $("usePhoto").disabled = $("retake").disabled = $("importPhoto").disabled = true;
   let error = "照片沒有送出，請檢查網路連線後再按一次。";
   try {
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: cam.blob});
@@ -587,7 +650,7 @@ $("usePhoto").onclick = async () => {
       const photo = pot.querySelector(".photo");
       photo.src = `${path}?t=${Date.now()}`;
       photo.hidden = false;
-      pot.querySelector(".shoot").textContent = "重拍植物照片";
+      pot.querySelector(".shoot").textContent = "更換植物照片";
       showMessage(messages[pots.indexOf(pot)], data.message);
       speak(data.message);
       if (run === cam.run) {
@@ -601,11 +664,11 @@ $("usePhoto").onclick = async () => {
   if (run !== cam.run) return;
   $("cameraHint").textContent = error;
   speak(error);
-  $("usePhoto").disabled = $("retake").disabled = false;
+  $("usePhoto").disabled = $("retake").disabled = $("importPhoto").disabled = false;
 };
 pots.forEach((pot, i) => pot.querySelector(".shoot").onclick = () => {
   openCamera(i);
-  speak("請把攝影機對準植物，再按拍照。");
+  speak(AIM);
 });
 
 // ---- 辨識視窗 ----
@@ -626,7 +689,7 @@ function showIdentify(text, result = null) {
   $("startIdentify").hidden = !canIdentify || !hasPhoto;
   $("startIdentify").className = result ? "plain" : "primary";
   $("startIdentify").textContent = result ? "不對，重新辨識" : "開始辨識";
-  $("reshoot").textContent = hasPhoto ? "重拍照片" : "拍攝照片";
+  $("reshoot").textContent = hasPhoto ? "更換照片" : "拍攝或匯入照片";
   identifyBusy(false);
 }
 
@@ -641,7 +704,7 @@ function openIdentify(i) {
   $("identifyTitle").textContent = `辨識${names[i]}`;
   const hasPhoto = !pots[i].querySelector(".photo").hidden;
   showIdentify(!canIdentify ? "尚未設定 Gemini 金鑰，還不能自動辨識，可以先手動輸入名稱。設定方式請看 README 的「植物辨識」。"
-    : !hasPhoto ? "還沒有照片。請先拍攝植物，或直接手動輸入名稱。"
+    : !hasPhoto ? "還沒有照片。請先拍攝或匯入照片，或直接手動輸入名稱。"
     : "按「開始辨識」後，照片會傳給 Google Gemini 辨識。使用免費版時，Google 可能會用這張照片改進產品，請避免拍到人或個人資料。");
   $("identify").showModal();
 }
@@ -664,7 +727,7 @@ $("startIdentify").onclick = async () => {
   const data = await post(`/api/pots/${ident.pot + 1}/identify`, {exclude: ident.rejected});
   if (run !== ident.run) return;  // 等待時已關閉視窗
   if (!data.ok) showIdentify(data.message);
-  else if (!data.found) showIdentify("照片中找不到可以辨識的植物。請重拍一張葉子清楚的照片，或手動輸入名稱。");
+  else if (!data.found) showIdentify("照片中找不到可以辨識的植物。請換一張葉子清楚的照片，或手動輸入名稱。");
   else showIdentify("請和你的植物核對，是這一種嗎？", data);
   speak(data.ok && data.found ? `看起來是${data.name}，請核對是不是這一種。` : $("identifyText").textContent);
 };
@@ -700,7 +763,7 @@ $("manual").onsubmit = event => {
 $("reshoot").onclick = () => {
   $("identify").close();
   openCamera(ident.pot);
-  speak("請把攝影機對準植物，再按拍照。");
+  speak(AIM);
 };
 const identifyClosed = () => speak(plants[ident.pot] ? "已取消，植物種類沒有變更。" : "已取消，還沒有設定植物種類。");
 $("closeIdentify").onclick = () => { $("identify").close(); identifyClosed(); };
@@ -708,7 +771,7 @@ $("identify").addEventListener("cancel", identifyClosed);
 $("identify").addEventListener("close", () => ident.run++);
 pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => {
   openIdentify(i);
-  speak($("startIdentify").hidden ? "請輸入植物名稱，或先拍攝照片。" : "請按開始辨識，或直接輸入植物名稱。");
+  speak($("startIdentify").hidden ? "請輸入植物名稱，或先拍攝或匯入照片。" : "請按開始辨識，或直接輸入植物名稱。");
 });
 
 // ---- 修改名稱視窗 ----

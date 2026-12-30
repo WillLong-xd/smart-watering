@@ -365,7 +365,7 @@ def parse_reply(reply):
         }
     except BAD_REPLY as exc:
         log.warning("看不懂 Gemini 的回答：%.500s", reply)
-        raise IdentifyError("這次沒有得到辨識結果，請再試一次或重拍照片") from exc
+        raise IdentifyError("這次沒有得到辨識結果，請再試一次或換一張照片") from exc
 
 
 class SimulatedIdentifier:

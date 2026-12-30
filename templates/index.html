@@ -328,16 +328,18 @@ async function refresh() {
   try {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
+    const news = [];
     (await r.json()).forEach((s, i) => {
-      if (states[i]) announceChanges(states[i], s);
+      if (states[i]) news.push(...changes(states[i], s));
       render(pots[i], states[i] = s);
     });
+    if (news.length) speak(news.map(n => n.text).join(""), news.some(n => n.warning));  // 同時發生的一起唸，才不會互相打斷
     if ($("waterAll")) $("waterAll").disabled = !states.some(canWater);
     $("offline").hidden = true;
     failures = 0;
   } catch {
     $("offline").hidden = false;
-    if (++failures === 3) speakAlert("無法連線到澆水系統，請檢查網路和樹莓派。");  // 偶爾一次沒連上不算
+    if (++failures === 3) speak("無法連線到澆水系統，請檢查網路和樹莓派。", true);  // 偶爾一次沒連上不算
     document.querySelectorAll(".water, .auto, .calibrate, .cal button").forEach(b => b.disabled = true);
   }
 }
@@ -364,7 +366,8 @@ async function send(path, outputs, body) {
     });
     const data = await r.json();
     outputs.forEach((output, i) => showMessage(output, data.messages ? data.messages[i] : data.message));
-    speak(data.messages ? combine(data.messages) : data.message);
+    // 開始校正的說明由 changes() 連同第一個步驟一起唸
+    if (!(data.ok && body?.action === "start")) speak(data.messages ? combine(data.messages) : data.message);
   } catch {
     outputs.forEach(output => showMessage(output, "指令沒有送出，請檢查網路連線。"));
     speak("指令沒有送出，請檢查網路連線。");
@@ -390,38 +393,33 @@ pots.forEach((pot, i) => {
 // 回答由手機內建的朗讀功能唸出來。
 const SOUND_KEY = "soundOff";
 const canSpeak = "speechSynthesis" in window;
-const ALERT_MS = 60000;  // 超過這個時間還沒唸出來的提醒就不再唸
-let asking = 0, alerts = [], round = 0;
+const WARNING_MS = 60000;  // 超過這個時間還沒唸出來的提醒就不再唸
+const HEARD_MS = 1500;   // 提醒唸了這麼久才被打斷，就當作聽到了
+let asking = 0, speakTimer = 0, warning = null;  // warning 是最近一次的異常提醒
 const utterances = new Set();  // 唸完前要留著，否則有些瀏覽器會唸到一半就中斷
 
-// 按鈕與問題的回答：打斷前一句，馬上唸
-function speak(text) {
+// 新的一句會直接打斷正在唸的那一句。異常提醒若才剛開始就被按鈕的結果打斷，
+// 會接在後面重唸；已經唸了一會兒，就當作聽到了。
+function speak(text, isWarning = false) {
   if (!canSpeak || !$("sound").checked) return;
-  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
-  utter(text);
-  replayAlerts();
+  const now = Date.now();
+  const missed = warning && !warning.done && now - warning.created < WARNING_MS
+    && !(warning.started && now - warning.started > HEARD_MS) ? warning.text : "";
+  warning = isWarning ? {text: missed + text, created: now} : missed ? {text: missed, created: warning.created} : null;
+  const busy = utterances.size || speechSynthesis.speaking || speechSynthesis.pending;
+  speechSynthesis.cancel();
+  utterances.clear();
+  clearTimeout(speakTimer);
+  const current = warning, start = () => {
+    if (!isWarning) utter(text);
+    if (current) utter(current.text, () => current.started = Date.now(), () => current.done = true);
+  };
+  // 有些手機剛取消就馬上唸會沒有聲音，所以打斷時稍等一下
+  if (busy) speakTimer = setTimeout(start, 80);
+  else start();
 }
 
-// 自動澆水與異常提醒：排隊唸，被打斷時會再唸一次，才不會漏聽
-function speakAlert(text) {
-  if (!canSpeak || !$("sound").checked) return;
-  const alert = {text, at: Date.now()};
-  alerts.push(alert);
-  utterAlert(alert);
-}
-
-function utterAlert(alert) {
-  const mine = round;
-  utter(alert.text, () => { if (mine === round) alerts = alerts.filter(a => a !== alert); });
-}
-
-function replayAlerts() {
-  round++;
-  alerts = alerts.filter(a => Date.now() - a.at < ALERT_MS);
-  alerts.forEach(utterAlert);
-}
-
-function utter(text, done) {
+function utter(text, started, done) {
   const utterance = new SpeechSynthesisUtterance(text);
   utterances.add(utterance);
   utterance.lang = "zh-TW";
@@ -429,7 +427,7 @@ function utter(text, done) {
   const voice = find(/^(zh|cmn)([-_]Hant)?[-_]TW/i) ?? find(/^(zh|cmn)(?!.*HK)/i);  // zh-HK 是粵語
   if (voice) utterance.voice = voice;
   utterance.onend = () => {
-    utterances.delete(utterance);
+    if (!utterances.delete(utterance)) return;  // 已經被下一句打斷
     done?.();
   };
   utterance.onerror = event => {
@@ -438,7 +436,10 @@ function utter(text, done) {
     soundNote(event.error === "not-allowed" ? "手機還不允許出聲，請先點一下畫面任何地方。"
       : "這支手機唸不出來，請確認已安裝中文語音，回答仍會顯示在畫面上。");
   };
-  utterance.onstart = () => soundNote("");
+  utterance.onstart = () => {
+    soundNote("");
+    if (utterances.has(utterance)) started?.();
+  };
   speechSynthesis.speak(utterance);
 }
 
@@ -447,15 +448,17 @@ function soundNote(text) {
   $("soundNote").hidden = !text;
 }
 
-// 比較前後兩次狀態，只在剛發生時提醒一次
-function announceChanges(old, s) {
-  const say = text => speakAlert((pots.length > 1 ? s.name + "，" : "") + text);
+// 比較前後兩次狀態，回傳剛發生、需要唸出來的事；warning 是不能漏掉的異常
+function changes(old, s) {
+  const lines = [], say = (text, warning = false) =>
+    lines.push({text: (pots.length > 1 ? s.name + "，" : "") + text, warning});
   if (s.auto_pumping && !old.auto_pumping) say("土壤太乾，開始自動澆水。");
-  if (s.locked && !old.locked) say("注意，已經連續自動澆水 {{ max_tries }} 次，土壤還是太乾，所以先鎖定自動澆水。請檢查水箱、水管和感測器。");
-  if (s.fault && !old.fault) say(`注意，${s.error}。`);
+  if (s.locked && !old.locked) say("注意，已經連續自動澆水 {{ max_tries }} 次，土壤還是太乾，所以先鎖定自動澆水。請檢查水箱、水管和感測器。", true);
+  if (s.fault && !old.fault) say(`注意，${s.error}。`, true);
   const c = s.calibration, before = old.calibration;
   if (c?.error && c.error !== before?.error) say(c.error);
-  else if (c && c.step !== before?.step) say(CAL_STEPS[c.step].text);
+  else if (c && c.step !== before?.step) say((before ? "" : "開始校正，期間不會澆水。") + CAL_STEPS[c.step].text);
+  return lines;
 }
 
 $("sound").checked = canSpeak && !localStorage.getItem(SOUND_KEY);
@@ -471,7 +474,9 @@ $("sound").onchange = () => {
     speak("已開啟聲音。");
   } else {
     localStorage.setItem(SOUND_KEY, "1");
-    alerts = [];
+    warning = null;
+    utterances.clear();
+    clearTimeout(speakTimer);
     speechSynthesis.cancel();
     soundNote("");
   }
@@ -563,7 +568,9 @@ $("retake").onclick = () => {
   live();
   speak("請重新拍攝。");
 };
-$("closeCamera").onclick = () => $("camera").close();
+const cameraClosed = () => speak($("closeCamera").textContent === "取消" ? "已取消拍照，照片沒有變更。" : "好，之後可以再按拍攝植物照片。");
+$("closeCamera").onclick = () => { $("camera").close(); cameraClosed(); };
+$("camera").addEventListener("cancel", cameraClosed);  // 按手機的返回鍵
 $("camera").addEventListener("close", () => {
   cam.run++;
   showFrame(null);
@@ -690,7 +697,9 @@ $("reshoot").onclick = () => {
   openCamera(ident.pot);
   speak("請把攝影機對準植物，再按拍照。");
 };
-$("closeIdentify").onclick = () => $("identify").close();
+const identifyClosed = () => speak("已取消辨識，植物名稱沒有變更。");
+$("closeIdentify").onclick = () => { $("identify").close(); identifyClosed(); };
+$("identify").addEventListener("cancel", identifyClosed);
 $("identify").addEventListener("close", () => ident.run++);
 pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => {
   openIdentify(i);
@@ -726,11 +735,15 @@ async function rename(name) {
 $("renameForm").onsubmit = event => {
   event.preventDefault();
   // 沒有改動時不必另存成自訂名稱，之後重新辨識才會跟著更新
-  if ($("newName").value.trim() === names[renamePot]) $("rename").close();
-  else rename($("newName").value);
+  if ($("newName").value.trim() === names[renamePot]) {
+    $("rename").close();
+    speak("名稱沒有變更。");
+  } else rename($("newName").value);
 };
 $("resetName").onclick = () => rename("");
-$("closeRename").onclick = () => $("rename").close();
+const renameClosed = () => speak("已取消，名稱沒有變更。");
+$("closeRename").onclick = () => { $("rename").close(); renameClosed(); };
+$("rename").addEventListener("cancel", renameClosed);
 pots.forEach((pot, i) => pot.querySelector(".rename").onclick = () => {
   openRename(i);
   speak("請輸入新的名稱。");

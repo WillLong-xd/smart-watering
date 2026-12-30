@@ -77,6 +77,17 @@
   #resultName { display: block; font-size: 1.25rem; }
   #manual { border-top: 1px solid #d9e0d5; margin: 14px 0 8px; padding-top: 12px; }
   #manual input, #renameForm input { width: 100%; min-height: 48px; margin: 6px 0 8px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
+  #ask label { font-weight: 600; }
+  #ask form { display: flex; gap: 8px; margin: 8px 0; }
+  #askText { flex: 1; min-width: 0; min-height: 48px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
+  #askSend { width: auto; flex: none; padding: 0 20px; }
+  #askPot { width: 100%; min-height: 48px; margin-top: 8px; padding: 0 8px; border: 1px solid #8b988e; border-radius: 8px; background: #fff; font: inherit; }
+  #ask p { margin: 0; }
+  #ask #answerBox { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; margin-top: 10px; }
+  #answer { display: block; font-size: 1.125rem; overflow-wrap: anywhere; }
+  #question { overflow-wrap: anywhere; }
+  #ask .sound { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 6px; font-weight: normal; cursor: pointer; }
+  .sound input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: #2f7d4f; }
   dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 0; border-radius: 12px; padding: 16px; color: inherit; }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
   dialog p { margin: 0 0 12px; }
@@ -98,6 +109,21 @@
   {% if plants|length > 1 %}
   <button id="waterAll" class="water" disabled>全部澆水一次</button>
   {% endif %}
+
+  <section id="ask">
+    <label for="askText">用說的或打字</label>
+    {% if plants|length > 1 %}
+    <select id="askPot" aria-label="要對哪一盆說">{% for plant in plants %}<option value="{{ loop.index0 }}">{{ plant.name }}</option>{% endfor %}</select>
+    {% endif %}
+    <form id="askForm">
+      <input id="askText" maxlength="{{ max_ask }}" placeholder="例如：現在濕度多少" autocomplete="off" enterkeyhint="send" required>
+      <button id="askSend" class="primary">送出</button>
+    </form>
+    <p class="muted">點輸入框，再按鍵盤上的麥克風說話。可以說「幫我澆水」、「停止澆水」，或問「這株要放哪裡」。</p>
+    <p id="answerBox" role="status" hidden><span id="question" class="muted"></span><strong id="answer"></strong></p>
+    <label class="sound"><input id="sound" type="checkbox"><span>唸出回答與自動澆水提醒</span></label>
+    <p id="soundNote" class="muted" hidden></p>
+  </section>
 
   <div class="pots">
   {% for plant in plants %}
@@ -288,7 +314,10 @@ async function refresh() {
   try {
     const r = await fetch("/api/status", {signal: AbortSignal.timeout(4000)});
     if (!r.ok) throw new Error();
-    (await r.json()).forEach((s, i) => render(pots[i], states[i] = s));
+    (await r.json()).forEach((s, i) => {
+      if (s.auto_pumping && states[i] && !states[i].auto_pumping) announce(s);
+      render(pots[i], states[i] = s);
+    });
     if ($("waterAll")) $("waterAll").disabled = !states.some(canWater);
     $("offline").hidden = true;
   } catch {
@@ -335,6 +364,77 @@ pots.forEach((pot, i) => {
   pot.querySelector(".calNext").onclick = () =>
     calibrate(states[i].calibration?.step === "done" ? "finish" : "measure");
 });
+
+// ---- 用說的 ----
+// 文字由手機鍵盤的語音輸入產生，回答由手機內建的朗讀功能唸出來，都不需要 HTTPS。
+const SOUND_KEY = "soundOff";
+const canSpeak = "speechSynthesis" in window;
+let asking = 0, utterance = null;  // 要留著 utterance，否則有些瀏覽器會唸到一半就中斷
+
+function speak(text, interrupt = true) {
+  if (!canSpeak || !$("sound").checked) return;
+  if (interrupt && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+  utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "zh-TW";
+  const voices = speechSynthesis.getVoices(), find = pattern => voices.find(v => pattern.test(v.lang));
+  const voice = find(/^(zh|cmn)([-_]Hant)?[-_]TW/i) ?? find(/^(zh|cmn)(?!.*HK)/i);  // zh-HK 是粵語
+  if (voice) utterance.voice = voice;
+  utterance.onerror = event => {
+    if (["interrupted", "canceled"].includes(event.error)) return;
+    soundNote(event.error === "not-allowed" ? "手機還不允許出聲，請先點一下畫面任何地方。"
+      : "這支手機唸不出來，請確認已安裝中文語音，回答仍會顯示在畫面上。");
+  };
+  utterance.onstart = () => soundNote("");
+  speechSynthesis.speak(utterance);
+}
+
+function soundNote(text) {
+  $("soundNote").textContent = text;
+  $("soundNote").hidden = !text;
+}
+
+function announce(s) {
+  speak(`${pots.length > 1 ? s.name + "，" : ""}土壤太乾，開始自動澆水。`, false);
+}
+
+$("sound").checked = canSpeak && !localStorage.getItem(SOUND_KEY);
+$("sound").disabled = !canSpeak;
+if (!canSpeak) soundNote("這個瀏覽器不能朗讀，請改用 Chrome 開啟。");
+else if ($("sound").checked && !navigator.userActivation?.hasBeenActive) {
+  soundNote("要聽到提醒，請先點一下畫面任何地方。");
+  document.addEventListener("click", () => soundNote(""), {once: true});
+}
+$("sound").onchange = () => {
+  if ($("sound").checked) {
+    localStorage.removeItem(SOUND_KEY);
+    speak("已開啟聲音。");
+  } else {
+    localStorage.setItem(SOUND_KEY, "1");
+    speechSynthesis.cancel();
+    soundNote("");
+  }
+};
+
+function showAnswer(question, text) {
+  $("question").textContent = `你說：${question}`;
+  $("answer").textContent = text;
+  $("answerBox").hidden = false;
+}
+
+// 等待回答時仍可再送出下一句，所以隨時都能說「停止澆水」
+$("askForm").onsubmit = async event => {
+  event.preventDefault();
+  const text = $("askText").value.trim(), run = ++asking;
+  if (!text) return;
+  $("askText").value = "";
+  $("askText").blur();  // 收起鍵盤，才看得到回答
+  showAnswer(text, "處理中…");
+  const data = await post(`/api/pots/${Number($("askPot")?.value ?? 0) + 1}/ask`, {text});
+  refresh();
+  if (run !== asking) return;  // 已經送出下一句
+  showAnswer(text, data.message);
+  speak(data.message);
+};
 
 // ---- 攝影機視窗 ----
 // 不斷抓取最新的一張畫面；按下拍照就停在眼前這張，確認後才儲存。

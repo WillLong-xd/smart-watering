@@ -70,6 +70,16 @@ CARE_SCHEMA = {
 }
 
 
+ASK_PROMPT = """你是盆栽自動澆水系統的助理，用繁體中文回答初學者的問題。
+回答會由手機唸出來：直接說重點，2 句、80 字以內，用口語，不要用條列、符號或括號。
+你不能操作水泵或更改設定，不可以說你已經澆水、停止或會去做。
+想澆水時，請使用者說「幫我澆水」；想停止時，請使用者說「停止澆水」。
+不確定就說不確定，不要編造。問題和植物或這個系統無關時，簡短說明你只能回答植物的問題。
+下面的 JSON 是目前的資料與使用者的問題。濕度是感測器校正後的相對值，0 是乾土，100 是剛澆透的土。
+"""
+ASK_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+
 class IdentifyError(Exception):
     """辨識或取得建議失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼，
     等不到回應時是 TIMEOUT，其他情況是 None。"""
@@ -215,7 +225,7 @@ def call_gemini(url, key, body=None):
         elif exc.code == 404:
             message = "找不到設定的 Gemini 模型，請更新 config.py 的 GEMINI_MODEL"
         elif exc.code >= 500:
-            message = "Gemini 目前忙碌中，請過幾分鐘再試，或先手動輸入名稱"
+            message = "Gemini 目前忙碌中，請過幾分鐘再試"
         else:
             message = f"Gemini 無法處理這個要求（錯誤 {exc.code}）"
         raise IdentifyError(message, exc.code) from exc
@@ -223,7 +233,7 @@ def call_gemini(url, key, body=None):
         if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
             log.warning("Gemini 超過 %s 秒沒有回應：%s", config.GEMINI_TIMEOUT, exc)
             raise IdentifyError("Gemini 太久沒有回應，可能是 Google 忙碌或網路太慢。"
-                                "請過幾分鐘再試，或先手動輸入名稱", TIMEOUT) from exc
+                                "請過幾分鐘再試", TIMEOUT) from exc
         log.warning("無法連線到 Gemini：%s", exc)
         raise IdentifyError("無法連線到 Gemini，請確認樹莓派有連上網路") from exc
     except ValueError as exc:  # 金鑰含有不合法的字元，或回應不是 JSON
@@ -279,6 +289,27 @@ class GeminiIdentifier:
         if care["limits"]:
             care["limits"]["offline"] = offline  # 讓網頁說明是連不上，還是真的沒有資料
         return care
+
+    def answer(self, question, plant, situation):
+        """回答一個問題；只回傳文字，不能操作水泵。"""
+        key = load_key()
+        if not key:
+            raise IdentifyError("尚未設定 Gemini 金鑰，還不能回答這個問題")
+        plant = plant or {}
+        care = plant.get("care") or {}
+        prompt = ASK_PROMPT + json.dumps({
+            "植物": plant.get("name") or "還沒設定", "學名": plant.get("scientific_name", ""),
+            "照料建議": {field: care[field] for field in CARE_FIELDS if field in care},
+            "目前狀況": situation, "問題": question}, ensure_ascii=False)
+        reply = generate(key, request_body([{"text": prompt}], ASK_SCHEMA))
+        try:
+            answer = answer_json(reply)["answer"]
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError("沒有回答")
+        except BAD_REPLY as exc:
+            log.warning("看不懂 Gemini 的回答：%.500s", reply)
+            raise IdentifyError("這次沒有得到回答，請再問一次") from exc
+        return " ".join(answer.split())[:300]
 
 
 def request_body(parts, schema):
@@ -366,6 +397,9 @@ class SimulatedIdentifier:
                 "sources": [{"title": "印度榕", "url": "https://zh.wikipedia.org/wiki/印度榕"}],
             },
         }
+
+    def answer(self, question, plant, situation):
+        return "這是模擬的回答。實際使用時，會由 Gemini 依照你的植物回答。"
 
 
 def main():

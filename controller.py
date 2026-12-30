@@ -41,6 +41,7 @@ class WateringController:
         self._auto_tries = 0
         self._manual_pending = False
         self._pumping = False
+        self._pump_kind = None  # 這次抽水是「自動」還是「手動」
         self._raw = None
         self._moisture = None
         self._error = "尚未取得讀值"
@@ -174,6 +175,7 @@ class WateringController:
                 "wet_limit": self._limits[1],
                 "too_wet": self._too_wet(),
                 "pumping": self._pumping,
+                "auto_pumping": self._pumping and self._pump_kind == "自動",
                 "auto": self._auto,
                 "locked": self._locked,
                 "waiting": self._waiting,
@@ -342,6 +344,7 @@ class WateringController:
                 self._auto_tries += 1
             self._pump.arm()
             self._pumping = True
+            self._pump_kind = kind
         try:
             actual = self._pump.run(seconds)
             with self._lock:

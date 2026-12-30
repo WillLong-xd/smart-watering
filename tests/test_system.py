@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import camera as cam
 import config
-from app import create_app
+from app import create_app, setup_options
 from controller import WateringController
 import hardware
 import plant_id
@@ -237,6 +237,62 @@ class CalibrationTest(unittest.TestCase):
         self.make()
         self.c.request_manual()
         self.assertFalse(self.c.start_calibration()[0])
+
+
+class FirstUseTest(unittest.TestCase):
+    """拍好植物照片之前不能自動澆水。"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for module, name, value in ((cam, "PHOTO_DIR", Path(folder.name) / "photos"),
+                                    (plant_id, "PLANT_FILE", Path(folder.name) / "plants.json")):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.start()
+
+    def start(self):
+        """模擬啟動程式，土壤是乾的。"""
+        self.pump = FakePump()
+        self.c = WateringController(FakeSensor(10), self.pump, (DRY, WET), **setup_options(0))
+        self.web = create_app([self.c]).test_client()
+
+    def runs(self):
+        self.c._next_read = 0
+        self.c.step()
+        return len(self.pump.runs)
+
+    def test_photo_starts_auto_watering_and_is_remembered(self):
+        self.assertEqual(self.runs(), 0)
+        self.assertTrue(self.c.status()["waiting"])
+        self.web.post("/api/pots/1/photo", data=b"bad", content_type="image/jpeg")
+        self.assertEqual(self.runs(), 0)
+        self.web.post("/api/pots/1/photo", data=JPEG, content_type="image/jpeg")
+        self.assertEqual(self.runs(), 1)
+        self.start()
+        self.assertEqual(self.runs(), 1)
+
+    def test_plant_name_or_skip_also_starts_and_is_remembered(self):
+        for path, body in (("plant", {"name": "虎尾蘭"}), ("auto", {"enabled": True})):
+            with self.subTest(path=path):
+                self.assertEqual(self.runs(), 0)
+                self.assertEqual(self.web.post(f"/api/pots/1/{path}", json=body).status_code, 200)
+                self.assertEqual(self.runs(), 1)
+                self.start()
+                self.assertEqual(self.runs(), 1)
+            plant_id.PLANT_FILE.unlink(missing_ok=True)
+            self.start()
+
+    def test_emergency_stop_still_wins_after_photo(self):
+        self.c.emergency_stop()
+        self.c.finish_setup()
+        self.assertEqual(self.runs(), 0)
+
+    def test_manual_watering_still_works(self):
+        self.assertTrue(self.c.request_manual()[0])
+        self.assertEqual(self.runs(), 1)
+        self.assertTrue(self.c.status()["waiting"])
 
 
 class PumpTest(unittest.TestCase):

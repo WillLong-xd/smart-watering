@@ -112,7 +112,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     @app.post("/api/pots/<int:number>/photo")
     def save_photo(number):
         """儲存使用者在網頁上看到並選定的那一張。"""
-        pot(number)
+        controller = pot(number)
         if not request.content_length or request.content_length > config.MAX_PHOTO_BYTES:
             return jsonify(ok=False, message="照片是空的或太大"), 400
         data = request.get_data()
@@ -122,6 +122,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
             cam.save_photo(config.POTS[number - 1]["channel"], data)
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存照片：{exc}"), 500
+        controller.finish_setup()
         return jsonify(ok=True, message="照片已儲存")
 
     @app.post("/api/pots/<int:number>/identify")
@@ -144,7 +145,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     @app.post("/api/pots/<int:number>/plant")
     def save_plant(number):
         """儲存使用者確認或手動輸入的植物。"""
-        pot(number)
+        controller = pot(number)
         data = request.get_json(silent=True)
         data = data if isinstance(data, dict) else {}
         name, scientific = data.get("name"), data.get("scientific_name", "")
@@ -157,9 +158,17 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
             plant_id.save_plant(config.POTS[number - 1]["channel"], name, scientific)
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存植物名稱：{exc}"), 500
+        controller.finish_setup()
         return jsonify(ok=True, message=f"已設定為{name}", name=name, scientific_name=scientific)
 
     return app
+
+
+def setup_options(channel):
+    """還沒拍照、沒有植物名稱，也沒有略過時，自動澆水要先等待。"""
+    done = (cam.photo_path(channel).exists() or cam.skip_path(channel).exists()
+            or f"CH{channel}" in plant_id.load_plants())
+    return {"waiting": not done, "skip_setup": functools.partial(cam.skip_photo, channel)}
 
 
 def build_controllers(simulate):
@@ -169,13 +178,15 @@ def build_controllers(simulate):
         config.SOAK_SECONDS = 10
         rates = config.SIM_DRY_RATES
         soils = [SimulatedSoil(rates[i % len(rates)]) for i in range(len(config.POTS))]
-        return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=p["name"])
+        return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=p["name"],
+                                   **setup_options(p["channel"]))
                 for p, soil in zip(config.POTS, soils)]
     # 先建立所有水泵物件，確保一開始全部都是關閉狀態
     pumps = [Pump(p["pump_pin"]) for p in config.POTS]
     return [WateringController(SoilSensor(p["channel"]), pump,
                                load_calibration(p["channel"]), name=p["name"],
-                               save=functools.partial(save_calibration, p["channel"]))
+                               save=functools.partial(save_calibration, p["channel"]),
+                               **setup_options(p["channel"]))
             for p, pump in zip(config.POTS, pumps)]
 
 
@@ -190,12 +201,12 @@ def main():
     # 讓 kill / systemd 停止程式時也會執行 finally，把水泵關掉
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
-    controllers = build_controllers(args.simulate)
-    camera = cam.SimulatedCamera() if args.simulate else cam.Camera()
-    identifier = plant_id.SimulatedIdentifier() if args.simulate else plant_id.GeminiIdentifier()
     if args.simulate:  # 模擬資料放在暫存資料夾，不會蓋掉真的照片與植物
         cam.PHOTO_DIR = Path(tempfile.mkdtemp(prefix="smart-watering-"))
         plant_id.PLANT_FILE = cam.PHOTO_DIR / "plants.json"
+    controllers = build_controllers(args.simulate)
+    camera = cam.SimulatedCamera() if args.simulate else cam.Camera()
+    identifier = plant_id.SimulatedIdentifier() if args.simulate else plant_id.GeminiIdentifier()
     for controller in controllers:
         controller.start()
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")

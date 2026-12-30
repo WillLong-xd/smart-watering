@@ -193,8 +193,8 @@ function render(pot, s) {
   q("detail").textContent = `低於 ${s.threshold}% 自動澆水\n${s.wet_limit}% 以上無法澆水\nADC 原始值 ${s.raw ?? "--"}`;
 
   q("pump").textContent = s.pumping ? "運作中" : "停止";
-  q("autoState").textContent = s.calibration ? "校正中暫停" : s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
-  q("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
+  q("autoState").textContent = s.calibration ? "校正中暫停" : s.locked ? "已鎖定" : !s.auto ? "關閉" : s.waiting ? "等待拍照" : "開啟";
+  q("auto").textContent = s.locked ? "解除鎖定" : !s.auto ? "開啟" : s.waiting ? "略過拍照" : "關閉";
   q("auto").disabled = !!s.calibration;
   q("water").disabled = !canWater(s);
   q("water").textContent = s.calibration ? "校正中，暫停澆水" : s.too_wet ? "濕度已達上限" : s.soak_remaining && !s.pumping ? `等待滲透 ${s.soak_remaining} 秒` : "手動澆水一次";
@@ -203,6 +203,7 @@ function render(pot, s) {
 
   const alerts = [];
   if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
+  if (s.waiting && s.auto && !s.calibration) alerts.push("還沒拍攝植物，自動澆水尚未開始。請按「拍攝植物照片」；不想拍照可按「略過拍照」。");
   if (s.error) alerts.push(s.error);
   if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
   setAlert(q("note"), alerts.join(" "));
@@ -259,7 +260,7 @@ pots.forEach((pot, i) => {
   const api = `/api/pots/${i + 1}/`, message = [messages[i]];
   pot.querySelector(".water").onclick = () => send(api + "water", message);
   pot.querySelector(".auto").onclick = () =>
-    send(api + "auto", message, {enabled: states[i].locked || !states[i].auto});
+    send(api + "auto", message, {enabled: states[i].locked || states[i].waiting || !states[i].auto});
   const calibrate = action => send(api + "calibration", message, {action});
   pot.querySelector(".calibrate").onclick = () => calibrate("start");
   pot.querySelector(".calCancel").onclick = () => calibrate("cancel");

@@ -26,6 +26,13 @@ CALIBRATION_MIN_DIFF = 50  # 乾土原始值至少要比濕土大這麼多，否
 # ---- 澆水 ----
 DRY_THRESHOLD = 35         # 濕度低於此百分比就自動澆水
 WET_LIMIT = 85             # 濕度達到此百分比就不能再澆水（手動也不行）
+# 依植物選擇的澆水設定：(低於多少 % 自動澆水, 到多少 % 就不能再澆)。
+# AI 只能從這三種推薦一種，不能自己決定數字。% 是校正後的相對濕度，乾土 0、濕土 100。
+MOISTURE_PROFILES = {
+    "dry": (20, 60),       # 偏乾：仙人掌、多肉、虎尾蘭等怕爛根的植物
+    "normal": (DRY_THRESHOLD, WET_LIMIT),
+    "moist": (50, 90),     # 偏濕：蕨類等不耐乾的植物
+}
 AUTO_SECONDS = 3           # 自動澆水每次秒數
 MANUAL_SECONDS = 3         # 手動澆水每次秒數
 MAX_PUMP_SECONDS = 5       # 單次抽水絕對上限，任何情況都不會超過

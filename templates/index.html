@@ -58,6 +58,12 @@
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
   .shoot, .identify, .showCare { margin-top: 8px; }
+  fieldset { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; margin: 0 0 12px; padding: 12px; }
+  legend { font-weight: 600; padding: 0 4px; }
+  fieldset p { margin: 0 0 8px; }
+  fieldset label { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; }
+  fieldset input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: #2f7d4f; }
+  .tag { background: #2f7d4f; color: #fff; font-size: .75rem; padding: 2px 8px; border-radius: 4px; margin-left: 6px; }
   #careList { margin: 0 0 12px; }
   #careList dt { font-weight: 600; }
   #careList dd { margin: 0 0 10px; }
@@ -110,7 +116,7 @@
     <button class="calibrate plain" disabled>校正感測器</button>
     <button class="shoot plain">{{ "重拍植物照片" if plant.has_photo else "拍攝植物照片" }}</button>
     <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
-    <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議</button>
+    <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議與澆水設定</button>
     <div class="cal" hidden>
       <strong class="calTitle"></strong>
       <p class="calText"></p>
@@ -170,7 +176,17 @@
   <h2 id="careTitle"></h2>
   <p id="careText" role="status"></p>
   <dl id="careList" hidden></dl>
-  <button id="finishSetup" class="primary">完成設定，開始自動澆水</button>
+  <fieldset id="profiles">
+    <legend>澆水設定</legend>
+    <p id="profileReason"></p>
+    {% for key, title, text in [
+      ("dry", "偏乾", "等土很乾才澆，適合怕爛根的植物"),
+      ("normal", "一般", "土有點乾就澆，不確定時選這個"),
+      ("moist", "偏濕", "讓土保持微濕，適合不耐乾的植物")] %}
+    <label><input type="radio" name="profile" value="{{ key }}"><span><strong>{{ title }}</strong><span class="tag" hidden>建議</span><br><span class="muted">{{ text }}。低於 {{ profiles[key][0] }}% 自動澆水，到 {{ profiles[key][1] }}% 就不再澆。</span></span></label>
+    {% endfor %}
+  </fieldset>
+  <button id="finishSetup" class="primary"></button>
   <button id="fetchCare" class="plain">重新取得建議</button>
   <button id="closeCare" class="plain"></button>
 </dialog>
@@ -248,7 +264,7 @@ function render(pot, s) {
   const alerts = [];
   if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
   if (s.waiting && s.auto && !s.calibration) {
-    const next = plants[pots.indexOf(pot)] ? "「照料建議」，看完後按「完成設定」" : `「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」繼續設定`;
+    const next = plants[pots.indexOf(pot)] ? "「照料建議與澆水設定」，選好後按「完成設定」" : `「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」繼續設定`;
     alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按${next}；不想設定可按「略過設定」。`);
   }
   if (s.error) alerts.push(s.error);
@@ -530,7 +546,7 @@ const advice = {pot: 0, run: 0};
 
 function showCare(text) {
   const data = cares[advice.pot], waiting = states[advice.pot]?.waiting;
-  $("careText").textContent = text ?? "以下由 AI 提供，僅供參考。自動澆水仍依土壤濕度判斷，不會照這裡的天數澆水。";
+  $("careText").textContent = text ?? "以下由 AI 提供，僅供參考。自動澆水是看土壤濕度，不會照這裡的天數澆水。";
   $("careList").hidden = !data;
   $("careList").replaceChildren(...Object.entries(data ? CARE_LABELS : {}).flatMap(([key, label]) => {
     const dt = document.createElement("dt"), dd = document.createElement("dd");
@@ -538,7 +554,14 @@ function showCare(text) {
     dd.textContent = data[key];
     return [dt, dd];
   }));
-  $("finishSetup").hidden = !waiting;
+  // 預先選好：確認過的設定優先，其次是 AI 的推薦，都沒有就用一般
+  const selected = plants[advice.pot].profile ?? data?.moisture ?? "normal";
+  document.querySelectorAll("#profiles input").forEach(input => {
+    input.checked = input.value === selected;
+    input.closest("label").querySelector(".tag").hidden = input.value !== data?.moisture;
+  });
+  $("profileReason").textContent = data?.moisture ? `已標出建議的選項：${data.moisture_reason}` : "目前沒有 AI 的建議。不確定的話，選「一般」就好。";
+  $("finishSetup").textContent = waiting ? "完成設定，開始自動澆水" : "套用澆水設定";
   $("fetchCare").hidden = !canIdentify;
   $("fetchCare").textContent = data ? "重新取得建議" : "再試一次";
   $("closeCare").textContent = waiting ? "稍後再完成" : "關閉";
@@ -546,7 +569,7 @@ function showCare(text) {
 }
 
 function careBusy(busy) {
-  $("finishSetup").disabled = $("fetchCare").disabled = busy;
+  $("finishSetup").disabled = $("fetchCare").disabled = $("profiles").disabled = busy;
 }
 
 async function fetchCare() {
@@ -563,7 +586,7 @@ function openCare(i) {
   advice.pot = i;
   $("careTitle").textContent = `${plants[i].name}的照料建議`;
   $("care").showModal();
-  if (cares[i]) showCare();
+  if (cares[i]?.moisture || cares[i] && !canIdentify) showCare();
   else if (canIdentify) fetchCare();
   else showCare("尚未設定 Gemini 金鑰，無法取得照料建議，其他功能可以照常使用。");
 }
@@ -571,8 +594,10 @@ function openCare(i) {
 $("fetchCare").onclick = fetchCare;
 $("finishSetup").onclick = async () => {
   const run = advice.run, i = advice.pot;
+  const profile = document.querySelector("#profiles input:checked").value;
   careBusy(true);
-  const data = await post(`/api/pots/${i + 1}/finish`, {});
+  const data = await post(`/api/pots/${i + 1}/finish`, {profile});
+  if (data.ok) plants[i].profile = profile;
   if (data.ok) showMessage(messages[i], data.message);
   refresh();
   if (run !== advice.run) return;

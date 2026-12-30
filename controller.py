@@ -19,7 +19,8 @@ log = logging.getLogger(__name__)
 
 class WateringController:
     def __init__(self, sensor, pump, calibration, clock=time.monotonic, name="植物",
-                 save=None, waiting=False, skip_setup=None):
+                 save=None, waiting=False, skip_setup=None,
+                 profile="normal"):
         self._name = name
         self._sensor = sensor
         self._pump = pump
@@ -32,6 +33,7 @@ class WateringController:
         self._stopping = False
         self._thread = None
 
+        self._profile = profile  # 澆水設定，見 config.MOISTURE_PROFILES
         self._waiting = waiting        # 初次設定未完成：不自動澆水，手動澆水不受影響
         self._skip_setup = skip_setup  # 記住使用者略過設定的函式，重新啟動後才不會又要等
         self._auto = calibration is not None  # 沒校正過就不自動澆水
@@ -57,7 +59,7 @@ class WateringController:
             if self._pumping or self._manual_pending:
                 return False, "水泵正在運作中"
             if self._too_wet():
-                return False, f"濕度已達 {config.WET_LIMIT}% 上限，無法澆水"
+                return False, f"濕度已達 {self._wet_limit}% 上限，無法澆水"
             if self._remaining(config.SOAK_SECONDS) > 0:
                 return False, "等待水分滲透中，暫時無法澆水"
             self._manual_pending = True
@@ -88,6 +90,22 @@ class WateringController:
     def rename(self, name):
         with self._lock:
             self._name = name
+
+    def set_profile(self, profile):
+        """改用 config.MOISTURE_PROFILES 的其中一種澆水設定，立即生效。"""
+        with self._lock:
+            if profile != self._profile:
+                self._profile = profile
+                self._auto_tries = 0
+                self._add_event(f"澆水設定改為低於 {self._threshold}% 澆水、{self._wet_limit}% 停止")
+
+    @property
+    def _threshold(self):
+        return config.MOISTURE_PROFILES[self._profile][0]
+
+    @property
+    def _wet_limit(self):
+        return config.MOISTURE_PROFILES[self._profile][1]
 
     def finish_setup(self):
         """使用者按下「完成設定」後呼叫；自動澆水若是開啟的，從此刻才開始運作。"""
@@ -160,8 +178,9 @@ class WateringController:
                 "name": self._name,
                 "moisture": self._moisture,
                 "raw": self._raw,
-                "threshold": config.DRY_THRESHOLD,
-                "wet_limit": config.WET_LIMIT,
+                "profile": self._profile,
+                "threshold": self._threshold,
+                "wet_limit": self._wet_limit,
                 "too_wet": self._too_wet(),
                 "pumping": self._pumping,
                 "auto": self._auto,
@@ -309,7 +328,7 @@ class WateringController:
                 return False
             if self._remaining(config.SOAK_SECONDS) > 0:
                 return False  # 等水滲透後再判斷
-            if self._moisture >= config.DRY_THRESHOLD:
+            if self._moisture >= self._threshold:
                 self._auto_tries = 0
                 return False
             if not self._auto or self._locked or self._waiting:
@@ -342,7 +361,7 @@ class WateringController:
                 self._last_watered = self._clock()
 
     def _too_wet(self):
-        return self._moisture is not None and self._moisture >= config.WET_LIMIT
+        return self._moisture is not None and self._moisture >= self._wet_limit
 
     def _remaining(self, duration):
         """距離上次澆水滿 duration 秒還剩幾秒。"""

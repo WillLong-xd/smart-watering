@@ -280,10 +280,10 @@ class FirstUseTest(unittest.TestCase):
         self.assertEqual(self.runs(), 0)
 
     def test_finish_or_skip_starts_and_is_remembered(self):
-        for path, body in (("finish", {}), ("auto", {"enabled": True})):
+        for path, body in (("finish", {"profile": "normal"}), ("auto", {"enabled": True})):
             with self.subTest(path=path):
                 if path == "finish":
-                    self.assertEqual(self.web.post("/api/pots/1/finish", json={}).status_code, 409)
+                    self.assertEqual(self.web.post("/api/pots/1/finish", json={"profile": "normal"}).status_code, 409)
                     self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
                     self.assertEqual(self.runs(), 0)  # 確認名稱後還要看建議
                     self.start()
@@ -295,9 +295,39 @@ class FirstUseTest(unittest.TestCase):
             plant_id.PLANT_FILE.unlink(missing_ok=True)
             self.start()
 
+    def test_profile_changes_limits_only_after_confirmation(self):
+        def runs(percent):
+            self.c._sensor.percent, self.c._last_watered = percent, None
+            before = len(self.pump.runs)
+            return self.runs() - before
+        self.web.post("/api/pots/1/plant", json={"name": "仙人掌"})
+        for bad in ({}, [], {"profile": "swamp"}, {"profile": None}, {"profile": []}):
+            self.assertEqual(self.web.post("/api/pots/1/finish", json=bad).status_code, 400)
+        self.assertEqual(self.c.status()["threshold"], 35)
+        for profile, dry, ok, wet in (("dry", 19, 21, 61), ("moist", 49, 51, 91),
+                                      ("normal", 34, 36, 86)):
+            with self.subTest(profile=profile):
+                r = self.web.post("/api/pots/1/finish", json={"profile": profile})
+                self.assertEqual(r.status_code, 200)
+                self.start()  # 重新啟動後仍然有效
+                self.assertEqual([runs(dry), runs(ok), runs(wet)], [1, 0, 0])
+                self.assertFalse(self.c.request_manual()[0])  # 太濕時手動也不行
+
+    def test_new_plant_resets_profile(self):
+        self.web.post("/api/pots/1/plant", json={"name": "蕨"})
+        self.web.post("/api/pots/1/finish", json={"profile": "moist"})
+        self.assertEqual(self.c.status()["threshold"], 50)
+        self.web.post("/api/pots/1/plant", json={"name": "仙人掌"})
+        self.assertEqual(self.c.status()["threshold"], 35)
+        self.assertEqual(plant_id.load_profile(0), "normal")
+
+    def test_profiles_are_safe(self):
+        for low, high in config.MOISTURE_PROFILES.values():
+            self.assertTrue(0 < low < high <= 90)
+
     def test_changing_plant_after_setup_keeps_watering(self):
         self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
-        self.web.post("/api/pots/1/finish", json={})
+        self.web.post("/api/pots/1/finish", json={"profile": "normal"})
         self.web.post("/api/pots/1/plant", json={"name": "黃金葛"})
         self.start()
         self.assertEqual(self.runs(), 1)
@@ -665,7 +695,7 @@ class IdentifyTest(unittest.TestCase):
                 self.web.post("/api/pots/1/identify", json={})
                 self.assertEqual(urlopen.call_count, 1)
 
-    CARE = {field: f"{field} 建議" for field in plant_id.CARE_FIELDS}
+    CARE = {**{field: f"{field} 建議" for field in plant_id.CARE_FIELDS}, "moisture": "dry"}
 
     def care(self, reply):
         with patch("urllib.request.urlopen", side_effect=reply if callable(reply) else [
@@ -722,6 +752,9 @@ class IdentifyTest(unittest.TestCase):
             code, data, _ = self.care(self.gemini(answer))
             self.assertEqual(code, 503)
             self.assertIn(expected, data["message"])
+        odd = self.care(self.gemini({"known": True, **self.CARE, "moisture": "99%"}))[1]
+        self.assertEqual(odd["care"]["moisture"], "normal")  # AI 不能自己發明設定
+        plant_id.save_plant(0, "桌子")
         with self.assertLogs("plant_id", "WARNING"):
             self.assertIn("沒有得到", self.care({})[1]["message"])
 

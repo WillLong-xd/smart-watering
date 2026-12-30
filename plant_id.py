@@ -47,15 +47,20 @@ placement：建議放在家中哪裡，以及不適合的位置。
 watering：大約幾天澆一次、怎麼判斷該澆水，夏天和冬天不同時要說明。
 care：施肥、修剪、換盆等日常照顧。
 caution：最常見的問題；對人或寵物有毒時一定要寫出來。
-known：這不是植物名稱，或你不認識這種植物時填 false，其他欄位填空字串，不要編造。
+moisture：盆土適合的乾濕程度，只能填 dry、normal 或 moist。
+dry 是要等土幾乎全乾才澆、容易爛根的植物，例如仙人掌、多肉、虎尾蘭；
+moist 是土乾掉就容易受損的植物，例如蕨類；其他植物或不確定時填 normal。
+moisture_reason：用一句沒有專有名詞的話，說明這種植物為什麼適合這樣澆，不要寫百分比數字。
+known：這不是植物名稱，或你不認識這種植物時填 false，moisture 填 normal，其他欄位填空字串，不要編造。
 植物："""
 
-CARE_FIELDS = ("environment", "placement", "watering", "care", "caution")
+CARE_FIELDS = ("environment", "placement", "watering", "care", "caution", "moisture_reason")
 CARE_SCHEMA = {
     "type": "object",
     "properties": {"known": {"type": "boolean"},
+                   "moisture": {"type": "string", "enum": list(config.MOISTURE_PROFILES)},
                    **{field: {"type": "string"} for field in CARE_FIELDS}},
-    "required": ["known", *CARE_FIELDS],
+    "required": ["known", "moisture", *CARE_FIELDS],
 }
 
 
@@ -84,9 +89,10 @@ _plants_lock = threading.Lock()  # 避免兩支手機同時修改時互相蓋掉
 
 
 def load_plants():
-    """回傳 {"CH0": {name, scientific_name, done, care}}；檔案損壞時當作沒有資料。
+    """回傳 {"CH0": {name, scientific_name, done, care, profile}}；檔案損壞時當作沒有資料。
 
-    done 是使用者是否按過「完成設定」；care 是照料建議，還沒取得時沒有這一項。
+    done 是使用者是否按過「完成設定」；care 是照料建議，profile 是確認過的澆水設定，
+    還沒取得或確認時沒有這兩項。
     另有 "nicknames": {"CH0": 自訂名稱}，和植物種類分開存，重新辨識後仍會保留。
     """
     try:
@@ -110,7 +116,7 @@ def _write_plant(channel, plant):
 
 
 def save_plant(channel, name, scientific_name="", done=False):
-    """換了植物，舊的照料建議就不再適用，所以不保留。"""
+    """換了植物，舊的照料建議與澆水設定就不再適用，所以不保留。"""
     with _plants_lock:
         _write_plant(channel, {"name": name, "scientific_name": scientific_name, "done": done})
 
@@ -141,6 +147,11 @@ def display_name(channel, default):
     """卡片標題：自訂名稱優先，其次是辨識到的植物，都沒有才用 config.py 的名稱。"""
     plant = load_plant(channel)
     return load_nickname(channel) or (plant["name"] if plant else default)
+
+
+def load_profile(channel):
+    profile = (load_plant(channel) or {}).get("profile")
+    return profile if profile in config.MOISTURE_PROFILES else "normal"
 
 
 def setup_done(channel):
@@ -227,7 +238,7 @@ class GeminiIdentifier:
         return parse_reply(generate(key, request_body([image, {"text": prompt}], SCHEMA)))
 
     def care(self, name, scientific_name=""):
-        """依植物名稱回傳照料建議 {environment, placement, watering, care, caution}。"""
+        """依植物名稱回傳照料建議：CARE_FIELDS 的各項文字，以及推薦的澆水設定 moisture。"""
         key = load_key()
         if not key:
             raise IdentifyError("尚未設定 Gemini 金鑰，無法取得照料建議")
@@ -257,13 +268,14 @@ def parse_care(reply):
     try:
         result = answer_json(reply)
         known = result["known"] is True
+        moisture = result["moisture"]
         care = {field: " ".join(str(result[field]).split())[:300] for field in CARE_FIELDS}
     except BAD_REPLY as exc:
         log.warning("看不懂 Gemini 的回答：%.500s", reply)
         raise IdentifyError("這次沒有得到照料建議，請再試一次") from exc
     if not known or not all(care.values()):
         raise IdentifyError("AI 不認識這個植物名稱，請確認有沒有打錯字")
-    return care
+    return {**care, "moisture": moisture if moisture in config.MOISTURE_PROFILES else "normal"}
 
 
 def parse_reply(reply):
@@ -307,6 +319,8 @@ class SimulatedIdentifier:
             "watering": "夏天約 5 到 7 天澆一次，冬天約 10 到 14 天；表土乾了再澆。",
             "care": "春夏每月施一次稀釋液肥，每 1 到 2 年換盆。",
             "caution": "澆水過多容易爛根；汁液可能刺激皮膚，避免寵物啃咬。",
+            "moisture": "dry",
+            "moisture_reason": "它的葉子能存水，土一直濕著反而容易爛根。",
         }
 
 

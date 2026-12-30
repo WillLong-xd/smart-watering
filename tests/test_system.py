@@ -979,6 +979,86 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(seen, [True, False])
 
 
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for module, name in ((cam, "PHOTO_DIR"), (plant_id, "PLANT_FILE")):
+            patcher = patch.object(module, name, Path(folder.name) / name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.now = 1000.0
+        self.sensor = FakeSensor(80)
+        self.c = WateringController(self.sensor, FakePump(), (DRY, WET), lambda: self.now, name="植物 1")
+        self.web = create_app([self.c]).test_client()
+
+    def events(self, error=False):
+        """取出並清空目前的紀錄，由舊到新。"""
+        found = [e["text"] for e in reversed(self.c.status()["events"]) if e["error"] == error]
+        self.c._events.clear()
+        return found
+
+    def post(self, path, body):
+        self.assertEqual(self.web.post(f"/api/pots/1/{path}", json=body).status_code, 200)
+        return self.events()
+
+    def test_changes_are_recorded_with_old_and_new(self):
+        rubber = {"name": "橡皮樹", "scientific_name": "Ficus elastica"}
+        self.assertEqual(self.post("plant", rubber), ["植物種類設定為「橡皮樹（Ficus elastica）」"])
+        self.assertEqual(self.post("plant", rubber), [])
+        self.assertEqual(self.post("name", {"name": "小綠"}), ["名稱由「橡皮樹」改為「小綠」"])
+        self.assertEqual(self.post("name", {"name": "小綠"}), [])
+        self.assertEqual(self.post("finish", {"profile": "dry"}),
+                         ["澆水設定由「低於 35% 澆水、85% 停止」改為「低於 20% 澆水、60% 停止」"])
+        self.assertEqual(self.post("finish", {"profile": "dry"}), [])
+        self.assertEqual(self.post("auto", {"enabled": False}), ["自動澆水由「開啟」改為「關閉」"])
+        self.assertEqual(self.post("auto", {"enabled": False}), [])
+        self.assertEqual(self.post("plant", {"name": "虎尾蘭"})[0],
+                         "植物種類由「橡皮樹（Ficus elastica）」改為「虎尾蘭」")
+        for data, expected in ((JPEG, ["新增植物照片"]), (JPEG, []),
+                               (b"\xff\xd8other\xff\xd9", ["更換植物照片"])):
+            self.web.post("/api/pots/1/photo", data=data)
+            self.assertEqual(self.events(), expected)
+
+    def test_stop_records_auto_only_when_it_was_on(self):
+        self.c.emergency_stop()
+        self.assertEqual(self.events(), ["緊急停止", "自動澆水由「開啟」改為「關閉」"])
+        self.c.emergency_stop()
+        self.assertEqual(self.events(), ["緊急停止"])
+
+    def test_calibration_records_old_and_new(self):
+        def calibrate(*percents):
+            self.c.start_calibration()
+            for percent in percents:
+                self.sensor.percent = percent
+                self.c.measure_calibration()
+                for _ in range(config.CALIBRATION_READS):
+                    self.c.step()
+        calibrate(10, 90)
+        self.assertIn("校正成功，由「乾 800、濕 300」改為「乾 750、濕 350」", self.events())
+        self.c.finish_calibration()
+        calibrate(50, 50)
+        self.assertEqual(len(self.events(error=True)), 1)
+
+    def test_problems_are_recorded_once_as_errors(self):
+        def tick(percent, seconds=config.READ_INTERVAL):
+            self.sensor.percent = percent
+            self.now += seconds
+            self.c.step()
+        for percent in (None, None, 80, None, 80, 80, 80):  # 恢復穩定前又異常，算同一次
+            tick(percent)
+        self.assertEqual(self.events(error=True), ["感測器異常：測試故障"])
+        tick(None)
+        self.assertEqual(len(self.events(error=True)), 1)
+        for _ in range(config.RECOVERY_READS):
+            tick(80)
+        for _ in range(config.MAX_AUTO_TRIES + 3):
+            tick(10, config.SOAK_SECONDS + 1)
+        self.assertEqual(self.events(error=True), ["連續澆水 3 次仍過乾，已鎖定自動澆水"])
+        self.c.set_auto(True)
+        self.assertEqual(self.events(), ["解除自動澆水鎖定"])
+
+
 class WikiTest(unittest.TestCase):
     def page(self, **changes):
         return {"query": {"pages": [{

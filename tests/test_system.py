@@ -19,6 +19,7 @@ from controller import WateringController
 import hardware
 import plant_id
 import plant_wiki
+import voice
 from hardware import Pump, SensorError, SoilSensor, check_samples, raw_to_percent
 
 DRY, WET = 800, 300
@@ -832,6 +833,149 @@ class IdentifyTest(unittest.TestCase):
         ignored = (Path(plant_id.__file__).parent / ".gitignore").read_text(encoding="utf-8").split()
         for name in ("gemini_key.txt", "plants.json", "photos/", "*.tmp"):
             self.assertIn(name, ignored)
+
+
+class VoiceTest(unittest.TestCase):
+    SENTENCES = {
+        "stop": "停止澆水 停 快停 停下來 不要澆了 別再澆了 關掉水泵 把水關掉 關閉自動澆水 "
+                "可以停止澆水嗎 停止澆水好嗎 水停不下來 不用澆了 幫我澆水然後停止",
+        "water": "幫我澆水 澆水 請幫我澆水。 幫黃金葛澆水 可以幫我澆水嗎？ 現在幫我澆水 我要澆水 "
+                 "開始澆水 澆一次水 幫我給植物澆點水 這盆幫我澆水 能不能幫我澆水 幫我澆花",
+        "status": "現在濕度多少 目前濕度 需要澆水嗎 要不要澆水 現在可以澆水嗎 該澆水了嗎 土乾了嗎",
+        "question": "這株要放哪裡 多久澆一次水 為什麼停止澆水 什麼時候該停止澆水 澆水了嗎 澆水？ "
+                    "幫我澆水了嗎 要幫我澆水嗎 怎麼幫它澆水 如果我說幫我澆水會怎樣 冬天需要澆水嗎 "
+                    "幫植物澆水好嗎 昨天有澆水嗎 葉子變黃怎麼辦 它喜歡什麼濕度 葉子停止生長",
+        "unclear": "澆水十秒 昨天澆水 他說幫我澆水 幫虎尾蘭澆水 不要停 。",
+        "auto": "開啟自動澆水 恢復自動澆水",
+    }
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("PLANT_FILE", "KEY_FILE"):
+            patcher = patch.object(plant_id, name, Path(folder.name) / name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        plant_id.save_plant(0, "黃金葛", "Epipremnum aureum", done=True)
+        self.make(50)
+
+    def make(self, percent):
+        self.sensor, self.pump = FakeSensor(percent), FakePump()
+        self.c = WateringController(self.sensor, self.pump, (DRY, WET), name="黃金葛")
+        self.c.step()
+        self.pump.runs.clear()
+        self.web = create_app([self.c]).test_client()
+
+    def ask(self, text):
+        r = self.web.post("/api/pots/1/ask", json={"text": text})
+        self.c.step()
+        return r.status_code, r.get_json()["message"]
+
+    def test_understands_sentences(self):
+        for intent, sentences in self.SENTENCES.items():
+            for text in sentences.split():
+                with self.subTest(text=text):
+                    self.assertEqual(voice.understand(text, ["黃金葛"]), intent)
+        for text in ("怎麼還不停", "為什麼水還沒停", "停止了嗎"):  # 正在抽水時寧可停下
+            self.assertEqual(voice.understand(text, pumping=True), "stop")
+
+    def test_only_water_commands_run_the_pump(self):
+        for intent, sentences in self.SENTENCES.items():
+            for text in sentences.split():
+                with self.subTest(text=text), patch("urllib.request.urlopen", side_effect=AssertionError):
+                    self.make(50)
+                    self.ask(text)
+                    self.assertEqual(self.pump.runs, [config.MANUAL_SECONDS] if intent == "water" else [])
+
+    def test_water_follows_the_same_limits(self):
+        self.assertEqual(self.ask("幫我澆水")[0], 200)
+        code, message = self.ask("幫我澆水")
+        self.assertEqual((code, len(self.pump.runs)), (409, 1))
+        self.assertIn("滲透", message)
+        self.make(config.WET_LIMIT)
+        self.assertIn("上限", self.ask("幫我澆水")[1])
+        self.make(50)
+        self.c.start_calibration()
+        self.assertIn("校正", self.ask("幫我澆水")[1])
+        self.assertEqual(self.pump.runs, [])
+
+    def test_stop_works_at_once_while_gemini_is_slow(self):
+        plant_id.write_private(plant_id.KEY_FILE, "secret")
+        output, waiting, release = FakeOutput(), threading.Event(), threading.Event()
+        self.c = WateringController(FakeSensor(50), Pump(output=output), (DRY, WET))
+        app = create_app([self.c])
+
+        def slow(*args, **kwargs):
+            waiting.set()
+            release.wait(5)
+            raise urllib.error.URLError("no network")
+        with patch("urllib.request.urlopen", side_effect=slow), self.assertLogs("plant_id", "WARNING"):
+            question = threading.Thread(target=lambda: app.test_client().post(
+                "/api/pots/1/ask", json={"text": "葉子變黃怎麼辦"}))
+            question.start()
+            self.assertTrue(waiting.wait(2))
+            self.c.request_manual()
+            pumping = threading.Thread(target=self.c.step)
+            start = time.monotonic()
+            pumping.start()
+            while not output.active and time.monotonic() - start < 2:
+                time.sleep(0.01)
+            self.assertTrue(output.active)
+            r = app.test_client().post("/api/pots/1/ask", json={"text": "停止澆水"})
+            pumping.join(2)
+            self.assertLess(time.monotonic() - start, 1)
+            self.assertFalse(output.active)
+            release.set()
+            question.join(2)
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(self.c.status()["auto"])
+
+    def test_status_sentences(self):
+        self.assertIn("50%，不需要澆水", self.ask("現在濕度多少")[1])
+        self.make(10)
+        self.assertIn("等水滲透", self.ask("現在濕度多少")[1])
+        self.make(config.WET_LIMIT)
+        self.assertIn("不能再澆水", self.ask("現在濕度多少")[1])
+        self.make(None)
+        self.assertIn("沒有可靠", self.ask("現在濕度多少")[1])
+
+    def test_questions(self):
+        self.assertIn("金鑰", self.ask("葉子變黃怎麼辦")[1])
+        plant_id.write_private(plant_id.KEY_FILE, "secret")
+        care = {field: f"{field} 建議" for field in plant_id.CARE_FIELDS}
+        plant_id.update_plant(0, "黃金葛", care=care)
+        with patch("urllib.request.urlopen", side_effect=AssertionError):  # 不必等 Gemini
+            self.assertEqual(self.ask("這株要放哪裡"), (200, "placement 建議"))
+            self.assertEqual(self.ask("多久澆一次水"), (200, "watering 建議"))
+        reply = {"candidates": [{"content": {"parts": [{"text": json.dumps({"answer": "先檢查\n根部"})}]}}]}
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(json.dumps(reply).encode())]) as urlopen:
+            self.assertEqual(self.ask("葉子變黃怎麼辦"), (200, "先檢查 根部"))
+        sent = json.loads(urlopen.call_args.args[0].data)["contents"][0]["parts"][0]["text"]
+        for text in ("葉子變黃怎麼辦", "黃金葛", "50%"):
+            self.assertIn(text, sent)
+        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("x")), \
+                self.assertLogs("plant_id", "WARNING"):
+            self.assertIn("caution 建議", self.ask("葉子變黃怎麼辦")[1])
+            code, message = self.ask("會開花嗎")
+        self.assertEqual(code, 503)
+        self.assertIn("網路", message)
+
+    def test_bad_requests(self):
+        for body in (None, [], {}, {"text": 1}, {"text": " "}, {"text": "停" * (voice.MAX_TEXT + 1)}):
+            self.assertEqual(self.web.post("/api/pots/1/ask", json=body).status_code, 400)
+        self.assertEqual(self.web.post("/api/pots/2/ask", json={"text": "停"}).status_code, 404)
+
+    def test_auto_watering_can_be_announced(self):
+        seen = []
+        for percent, manual in ((10, False), (50, True)):
+            self.make(50)
+            self.c = WateringController(FakeSensor(percent), self.pump, (DRY, WET))
+            self.pump.run = lambda seconds: seen.append(self.c.status()["auto_pumping"]) or seconds
+            if manual:
+                self.c.request_manual()
+            self.c.step()
+            self.assertFalse(self.c.status()["auto_pumping"])
+        self.assertEqual(seen, [True, False])
 
 
 class WikiTest(unittest.TestCase):

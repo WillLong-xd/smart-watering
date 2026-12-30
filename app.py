@@ -16,6 +16,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 import camera as cam
 import config
 import plant_id
+import voice
 from controller import WateringController
 from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration, save_calibration
 
@@ -53,7 +54,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         return render_template("index.html", simulate=simulate, plants=plants,
                                has_camera=camera.available(),
                                can_identify=identifier.available(),
-                               max_name=plant_id.MAX_NAME,
+                               max_name=plant_id.MAX_NAME, max_ask=voice.MAX_TEXT,
                                species=[p["species"] for p in plants],
                                profiles=config.MOISTURE_PROFILES,
                                cares=[(p["species"] or {}).get("care") for p in plants])
@@ -74,6 +75,44 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     @app.post("/api/stop")
     def stop():
         return reply_all([c.emergency_stop() for c in controllers])
+
+    @app.post("/api/pots/<int:number>/ask")
+    def ask(number):
+        """處理說出或輸入的一句話；停止、澆水與查濕度不需要網路。"""
+        controller = pot(number)
+        data = request.get_json(silent=True)
+        text = data.get("text") if isinstance(data, dict) else None
+        if not isinstance(text, str) or not text.strip() or len(text) > voice.MAX_TEXT:
+            return jsonify(ok=False, message=f"請說 1 到 {voice.MAX_TEXT} 個字"), 400
+        status = controller.status()
+        pumping = any(c.status()["pumping"] for c in controllers)
+        # 先只用記憶體裡的名稱判斷是不是停止，不讀檔案
+        if voice.understand(text, [status["name"]], pumping) == "stop":
+            for c in controllers:
+                c.emergency_stop()
+            return jsonify(ok=True, message="水泵已停止，自動澆水也關閉了。要恢復請按自動澆水旁邊的「開啟」。")
+
+        plant = plant_id.load_plant(config.POTS[number - 1]["channel"])
+        names = [status["name"], *([plant["name"]] if plant else [])]
+        intent = voice.understand(text, names, pumping)
+        if intent == "water":
+            return reply(controller.request_manual())  # 和「手動澆水一次」相同，遵守所有限制
+        if intent == "status":
+            return jsonify(ok=True, message=voice.describe(status))
+        if intent in ("auto", "unclear"):
+            return reply((False, voice.AUTO_HELP if intent == "auto" else voice.HELP))
+
+        advice = (plant or {}).get("care")
+        answer = voice.saved_answer(text, advice)
+        if answer:
+            return jsonify(ok=True, message=answer)
+        try:
+            return jsonify(ok=True, message=identifier.answer(text, plant, voice.describe(status)))
+        except plant_id.IdentifyError as exc:
+            answer = voice.saved_answer(text, advice, related=True)
+            if answer:
+                return jsonify(ok=True, message=f"AI 現在沒有回應，先用之前的照料建議回答：{answer}")
+            return jsonify(ok=False, message=str(exc)), 503
 
     @app.post("/api/pots/<int:number>/auto")
     def auto(number):

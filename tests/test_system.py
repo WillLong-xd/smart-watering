@@ -18,6 +18,7 @@ from app import create_app, pot_name, setup_options
 from controller import WateringController
 import hardware
 import plant_id
+import plant_wiki
 from hardware import Pump, SensorError, SoilSensor, check_samples, raw_to_percent
 
 DRY, WET = 800, 300
@@ -280,10 +281,10 @@ class FirstUseTest(unittest.TestCase):
         self.assertEqual(self.runs(), 0)
 
     def test_finish_or_skip_starts_and_is_remembered(self):
-        for path, body in (("finish", {}), ("auto", {"enabled": True})):
+        for path, body in (("finish", {"profile": "normal"}), ("auto", {"enabled": True})):
             with self.subTest(path=path):
                 if path == "finish":
-                    self.assertEqual(self.web.post("/api/pots/1/finish", json={}).status_code, 409)
+                    self.assertEqual(self.web.post("/api/pots/1/finish", json={"profile": "normal"}).status_code, 409)
                     self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
                     self.assertEqual(self.runs(), 0)  # 確認名稱後還要看建議
                     self.start()
@@ -295,9 +296,55 @@ class FirstUseTest(unittest.TestCase):
             plant_id.PLANT_FILE.unlink(missing_ok=True)
             self.start()
 
+    def test_profile_changes_limits_only_after_confirmation(self):
+        def runs(percent):
+            self.c._sensor.percent, self.c._last_watered = percent, None
+            before = len(self.pump.runs)
+            return self.runs() - before
+        self.web.post("/api/pots/1/plant", json={"name": "仙人掌"})
+        for bad in ({}, [], {"profile": "swamp"}, {"profile": None}, {"profile": []},
+                    {"profile": "ai"}):  # 還沒有 AI 的數字
+            self.assertEqual(self.web.post("/api/pots/1/finish", json=bad).status_code, 400)
+        self.assertEqual(self.c.status()["threshold"], 35)
+        plant_id.update_plant(0, "仙人掌", care={"limits": {"low": 13, "high": 52}})
+        for profile, dry, ok, wet in (("ai", 12, 14, 53), ("dry", 19, 21, 61), ("moist", 49, 51, 91),
+                                      ("normal", 34, 36, 86)):
+            with self.subTest(profile=profile):
+                r = self.web.post("/api/pots/1/finish", json={"profile": profile})
+                self.assertEqual(r.status_code, 200)
+                self.start()  # 重新啟動後仍然有效
+                self.assertEqual([runs(dry), runs(ok), runs(wet)], [1, 0, 0])
+                self.assertFalse(self.c.request_manual()[0])  # 太濕時手動也不行
+
+    def test_new_plant_resets_profile(self):
+        self.web.post("/api/pots/1/plant", json={"name": "蕨"})
+        self.web.post("/api/pots/1/finish", json={"profile": "moist"})
+        self.assertEqual(self.c.status()["threshold"], 50)
+        self.web.post("/api/pots/1/plant", json={"name": "仙人掌"})
+        self.assertEqual(self.c.status()["threshold"], 35)
+        self.assertEqual(plant_id.load_limits(0), (35, 85))
+
+    def test_ai_limits_are_kept_safe(self):
+        for given, expected in (((22, 70), (22, 70)), ((0, 100), (10, 90)), ((1, 5), (10, 50)),
+                                ((54, 60), (35, 60)), ((80, 95), (55, 90)), ((48, 50), (25, 50))):
+            self.assertEqual(plant_id.safe_limits(*given), expected)
+        for bad in ((70, 20), (50, 50), (-5, 60), (20, 101), ("20", "70"), (None, 60),
+                    (20.5, 70), (True, 60), (0, 0)):
+            self.assertIsNone(plant_id.safe_limits(*bad), bad)
+        for low in range(0, 100):
+            for high in range(low + 1, 101):
+                a, b = plant_id.safe_limits(low, high)
+                self.assertTrue(10 <= a <= 55 and 50 <= b <= 90 and b - a >= 25, (low, high, a, b))
+
+    def test_damaged_limits_fall_back_to_normal(self):
+        for saved in ([1], ["a", "b"], "20,60", [90, 10], None):
+            plant_id.save_plant(0, "黃金葛")
+            plant_id.update_plant(0, "黃金葛", limits=saved)
+            self.assertEqual(plant_id.load_limits(0), (35, 85))
+
     def test_changing_plant_after_setup_keeps_watering(self):
         self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
-        self.web.post("/api/pots/1/finish", json={})
+        self.web.post("/api/pots/1/finish", json={"profile": "normal"})
         self.web.post("/api/pots/1/plant", json={"name": "黃金葛"})
         self.start()
         self.assertEqual(self.runs(), 1)
@@ -665,10 +712,12 @@ class IdentifyTest(unittest.TestCase):
                 self.web.post("/api/pots/1/identify", json={})
                 self.assertEqual(urlopen.call_count, 1)
 
-    CARE = {field: f"{field} 建議" for field in plant_id.CARE_FIELDS}
+    CARE = {**{field: f"{field} 建議" for field in plant_id.CARE_FIELDS}}
+    LIMITS = {"low": 22, "high": 70, "limits_reason": "葉子會存水", "used_reference": True}
 
-    def care(self, reply):
-        with patch("urllib.request.urlopen", side_effect=reply if callable(reply) else [
+    def care(self, reply, articles=(), offline=False):
+        with patch("plant_wiki.find_articles", return_value=(list(articles), offline)), \
+                patch("urllib.request.urlopen", side_effect=reply if callable(reply) else [
                 io.BytesIO(json.dumps(reply).encode())]) as urlopen:
             r = self.web.post("/api/pots/1/care", json={})
         return r.status_code, r.get_json(), urlopen.call_args
@@ -705,12 +754,24 @@ class IdentifyTest(unittest.TestCase):
         self.set_up_photo_and_key()
         self.assertEqual(self.web.post("/api/pots/1/care", json={}).status_code, 409)
         self.web.post("/api/pots/1/plant", json={"name": "黃金葛"})
-        code, data, call = self.care(self.gemini({"known": True, **self.CARE}))
-        self.assertEqual((code, data["care"]), (200, self.CARE))
+        article = {"title": "條目", "url": "https://zh.wikipedia.org/wiki/x", "text": "喜歡潮濕"}
+        answer = {"known": True, **self.CARE, **self.LIMITS}
+        code, data, call = self.care(self.gemini(answer), [article])
+        expected = {**self.CARE, "limits": {
+            "low": 22, "high": 70, "reason": "葉子會存水",
+            "sources": [{"title": "條目", "url": article["url"]}], "offline": False}}
+        self.assertEqual((code, data["care"]), (200, expected))
         parts = json.loads(call.args[0].data)["contents"][0]["parts"]
         self.assertEqual(len(parts), 1)  # 只傳名稱，不傳照片
         self.assertIn("黃金葛", parts[0]["text"])
-        self.assertEqual(plant_id.load_plant(0)["care"], self.CARE)
+        self.assertIn("喜歡潮濕", parts[0]["text"])
+        self.assertEqual(plant_id.load_plant(0)["care"], expected)
+        # AI 說沒有用到百科時，不能列出來源
+        for changes, articles in (({"used_reference": False}, [article]), ({}, [])):
+            care = self.care(self.gemini({**answer, **changes}), articles)[1]["care"]
+            self.assertEqual(care["limits"]["sources"], [])
+        care = self.care(self.gemini(answer), offline=True)[1]["care"]
+        self.assertTrue(care["limits"]["offline"])
         self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
         self.assertNotIn("care", plant_id.load_plant(0))
 
@@ -722,6 +783,9 @@ class IdentifyTest(unittest.TestCase):
             code, data, _ = self.care(self.gemini(answer))
             self.assertEqual(code, 503)
             self.assertIn(expected, data["message"])
+        odd = self.care(self.gemini({"known": True, **self.CARE, **self.LIMITS, "low": "很乾"}))[1]
+        self.assertIsNone(odd["care"]["limits"])  # 數字不能用，但文字建議仍可顯示
+        plant_id.save_plant(0, "桌子")
         with self.assertLogs("plant_id", "WARNING"):
             self.assertIn("沒有得到", self.care({})[1]["message"])
 
@@ -768,6 +832,62 @@ class IdentifyTest(unittest.TestCase):
         ignored = (Path(plant_id.__file__).parent / ".gitignore").read_text(encoding="utf-8").split()
         for name in ("gemini_key.txt", "plants.json", "photos/", "*.tmp"):
             self.assertIn(name, ignored)
+
+
+class WikiTest(unittest.TestCase):
+    def page(self, **changes):
+        return {"query": {"pages": [{
+            "title": "黃金葛", "fullurl": "https://zh.wikipedia.org/wiki/x",
+            "extract": "簡介\n\n\n== 栽培 ==\n土乾再澆\n=== 溫度 ===\n怕冷\n\n== 文化 ==\n無關內容",
+            **changes}]}}
+
+    def fetch(self, reply):
+        if not isinstance(reply, Exception):
+            reply = io.BytesIO(json.dumps(reply).encode())
+        with patch("urllib.request.urlopen", side_effect=[reply]):
+            return plant_wiki.fetch_article("zh", "a|b")
+
+    def test_keeps_only_useful_sections(self):
+        article = self.fetch(self.page())
+        self.assertEqual((article["title"], article["url"]),
+                         ("黃金葛", "https://zh.wikipedia.org/wiki/x"))
+        for text in ("簡介", "土乾再澆", "怕冷"):
+            self.assertIn(text, article["text"])
+        self.assertNotIn("無關內容", article["text"])
+
+    def test_unusable_pages(self):
+        for changes in ({"missing": True}, {"pageprops": {"disambiguation": ""}},
+                        {"extract": ""}, {"fullurl": "javascript:alert(1)"}):
+            self.assertIsNone(self.fetch(self.page(**changes)))
+        for reply in ({}, TimeoutError(), urllib.error.URLError("no network")):
+            with self.assertLogs("plant_wiki", "WARNING"), self.assertRaises(plant_wiki.WikiError):
+                self.fetch(reply)
+
+    def test_search_order(self):
+        with patch.object(plant_wiki, "fetch_article", return_value=None) as fetch:
+            self.assertEqual(plant_wiki.find_articles("黃金葛", "Epipremnum aureum"), ([], False))
+        self.assertEqual([c.args for c in fetch.call_args_list], [
+            ("zh", "Epipremnum aureum"), ("zh", "黃金葛"), ("en", "Epipremnum aureum")])
+
+    def test_connection_failure_is_reported_once(self):
+        for results, expected, calls in (([plant_wiki.WikiError()], ([], True), 1),
+                                         (["條目", plant_wiki.WikiError()], (["條目"], False), 2)):
+            with patch.object(plant_wiki, "fetch_article", side_effect=results) as fetch:
+                self.assertEqual(plant_wiki.find_articles("黃金葛", "E. aureum"), expected)
+                self.assertEqual(fetch.call_count, calls)
+
+    def test_waits_when_asked_to_slow_down(self):
+        def busy(wait):
+            return urllib.error.HTTPError("url", 429, "", {"Retry-After": wait}, io.BytesIO())
+        page = io.BytesIO(json.dumps(self.page()).encode())
+        with patch("urllib.request.urlopen", side_effect=[busy("3"), page]), \
+                patch("time.sleep") as sleep:
+            self.assertIsNotNone(plant_wiki.fetch_article("zh", "a"))
+        sleep.assert_called_once_with(3)
+        for replies in ([busy("600")], [busy("3"), busy("3")]):
+            with patch("urllib.request.urlopen", side_effect=replies), patch("time.sleep"), \
+                    self.assertLogs("plant_wiki", "WARNING"), self.assertRaises(plant_wiki.WikiError):
+                plant_wiki.fetch_article("zh", "a")
 
 
 if __name__ == "__main__":

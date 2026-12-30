@@ -26,6 +26,17 @@ CALIBRATION_MIN_DIFF = 50  # 乾土原始值至少要比濕土大這麼多，否
 # ---- 澆水 ----
 DRY_THRESHOLD = 35         # 濕度低於此百分比就自動澆水
 WET_LIMIT = 85             # 濕度達到此百分比就不能再澆水（手動也不行）
+# 澆水設定：(低於多少 % 自動澆水, 到多少 % 就不能再澆)。% 是校正後的相對濕度，乾土 0、濕土 100。
+# 平常由 AI 依植物訂出數字；沒有 AI 的建議時，使用者可以從下面三種選一種。
+MOISTURE_PROFILES = {
+    "dry": (20, 60),       # 偏乾：仙人掌、多肉、虎尾蘭等怕爛根的植物
+    "normal": (DRY_THRESHOLD, WET_LIMIT),
+    "moist": (50, 90),     # 偏濕：蕨類等不耐乾的植物
+}
+# AI 訂的數字一定會被限制在這些範圍內
+AI_LOW_RANGE = (10, 55)    # 「低於多少就澆水」的範圍
+AI_HIGH_RANGE = (50, 90)   # 「到多少就不再澆」的範圍
+AI_MIN_GAP = 25            # 兩個數字至少相差多少，太近會澆一次就停、停了又澆
 AUTO_SECONDS = 3           # 自動澆水每次秒數
 MANUAL_SECONDS = 3         # 手動澆水每次秒數
 MAX_PUMP_SECONDS = 5       # 單次抽水絕對上限，任何情況都不會超過
@@ -46,6 +57,7 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite"  # 主要模型忙碌、逾時或額度用完時改用
 GEMINI_RETRY_SECONDS = 3   # 模型忙碌時，等幾秒再試
 GEMINI_TIMEOUT = 25        # 每個模型最多等幾秒，逾時就換備用模型
+WIKI_TIMEOUT = 8           # 查維基百科每個條目最多等幾秒
 
 # ---- 模擬模式（--simulate）----
 # 每盆土每秒下降的濕度（%），依 POTS 的順序；只影響模擬，不影響真實硬體

@@ -26,6 +26,9 @@ class FakeSensor:
             raise SensorError("測試故障")
         return DRY + (WET - DRY) * self.percent / 100
 
+    def read_calibration(self, step):
+        return self.read_raw()
+
     def close(self):
         pass
 
@@ -136,6 +139,100 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(self.c.set_auto(True)[0])
 
 
+class CalibrationTest(unittest.TestCase):
+    """網頁校正流程。預設感測器在乾土（0%），自動澆水開啟。"""
+
+    def make(self, calibration=(DRY, WET), save=None):
+        self.now = 1000.0
+        self.saved = []
+        self.sensor, self.pump = FakeSensor(0), FakePump()
+        self.c = WateringController(self.sensor, self.pump, calibration, lambda: self.now,
+                                    save=save or (lambda *v: self.saved.append(v)))
+
+    def measure(self, percent):
+        self.sensor.percent = percent
+        self.assertTrue(self.c.measure_calibration()[0])
+        for _ in range(config.CALIBRATION_READS):
+            self.c.step()
+        return self.c.status()["calibration"]
+
+    def idle(self):
+        for _ in range(5):
+            self.now += config.SOAK_SECONDS + 1
+            self.c.step()
+
+    def test_full_flow_never_waters_until_finished(self):
+        self.make()
+        self.assertTrue(self.c.start_calibration()[0])
+        self.idle()
+        self.assertFalse(self.c.request_manual()[0])
+        self.assertFalse(self.c.set_auto(True)[0])
+        self.assertEqual(self.measure(10)["step"], "wet")
+        self.assertEqual(self.measure(90)["step"], "done")
+        self.assertEqual(self.saved, [(750, 350)])
+        self.sensor.percent = 0  # 感測器移動途中看起來很乾
+        self.idle()
+        self.assertEqual(self.pump.runs, [])
+        self.assertTrue(self.c.finish_calibration()[0])
+        self.assertIsNone(self.c.status()["calibration"])
+        self.c.step()
+        self.assertEqual(self.pump.runs, [config.AUTO_SECONDS])
+
+    def test_auto_setting_after_calibration(self):
+        """第一次校正會開啟自動澆水；原本關閉或按過緊急停止則維持關閉。"""
+        for name, calibration, action, expected in (
+                ("first", None, None, True),
+                ("was off", (DRY, WET), lambda: self.c.set_auto(False), False),
+                ("stopped", None, "stop", False)):
+            with self.subTest(name):
+                self.make(calibration)
+                if callable(action):
+                    action()
+                self.c.start_calibration()
+                if action == "stop":
+                    self.c.emergency_stop()
+                self.measure(0)
+                self.measure(100)
+                self.c.finish_calibration()
+                self.assertEqual(self.c.status()["auto"], expected)
+
+    def test_wrong_order_is_rejected(self):
+        self.make()
+        self.c.start_calibration()
+        self.measure(90)
+        state = self.measure(10)
+        self.assertEqual(state["step"], "wet")
+        self.assertIn("明顯大於", state["error"])
+        self.assertFalse(self.c.finish_calibration()[0])
+        self.assertTrue(self.c.cancel_calibration()[0])
+        self.assertEqual(self.saved, [])
+        self.assertEqual(self.c._calibration, (DRY, WET))
+
+    def test_sensor_fault_can_be_retried(self):
+        self.make()
+        self.c.start_calibration()
+        state = self.measure(None)
+        self.assertEqual((state["step"], state["measuring"]), ("dry", False))
+        self.assertIn("測試故障", state["error"])
+        self.assertEqual(self.measure(0)["step"], "wet")
+
+    def test_save_failure_keeps_old_calibration(self):
+        def fail(*_):
+            raise OSError("磁碟已滿")
+        self.make(save=fail)
+        self.c.start_calibration()
+        self.measure(10)
+        with self.assertLogs("controller", "ERROR"):
+            state = self.measure(90)
+        self.assertEqual(state["step"], "wet")
+        self.assertEqual(self.c._calibration, (DRY, WET))
+
+    def test_cannot_start_while_watering_is_pending(self):
+        self.make()
+        self.c.request_manual()
+        self.assertFalse(self.c.start_calibration()[0])
+
+
 class PumpTest(unittest.TestCase):
     def test_time_is_capped(self):
         output = FakeOutput()
@@ -220,6 +317,18 @@ class WebTest(unittest.TestCase):
         self.assertEqual(web.post("/api/pots/3/water").status_code, 404)
         self.assertEqual(web.post("/api/pots/1/auto", json={"enabled": "no"}).status_code, 400)
         self.assertEqual(web.post("/api/pots/1/auto", json=[1]).status_code, 400)
+
+    def test_calibration_api(self):
+        def post(action):
+            return self.web.post("/api/pots/1/calibration", json={"action": action}).status_code
+        self.assertEqual([post(a) for a in ("bad", None, [])], [400] * 3)
+        self.assertEqual(post("measure"), 409)
+        self.assertEqual(post("start"), 200)
+        states = [s["calibration"] for s in self.web.get("/api/status").get_json()]
+        self.assertEqual(states[0]["step"], "dry")
+        self.assertIsNone(states[1])
+        self.assertEqual(post("finish"), 409)
+        self.assertEqual(post("cancel"), 200)
 
     def test_pots_are_independent(self):
         self.web.post("/api/pots/2/water")

@@ -4,6 +4,7 @@
 電腦測試（不需硬體）：python app.py --simulate
 """
 import argparse
+import functools
 import logging
 import signal
 import sys
@@ -12,7 +13,7 @@ from flask import Flask, abort, jsonify, render_template, request
 
 import config
 from controller import WateringController
-from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration
+from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration, save_calibration
 
 
 def create_app(controllers, simulate=False):
@@ -64,6 +65,21 @@ def create_app(controllers, simulate=False):
             return jsonify(ok=False, message="enabled 必須是 true 或 false"), 400
         return reply(controller.set_auto(enabled))
 
+    @app.post("/api/pots/<int:number>/calibration")
+    def calibration(number):
+        controller = pot(number)
+        actions = {
+            "start": controller.start_calibration,
+            "measure": controller.measure_calibration,
+            "finish": controller.finish_calibration,
+            "cancel": controller.cancel_calibration,
+        }
+        data = request.get_json(silent=True)
+        action = data.get("action") if isinstance(data, dict) else None
+        if not isinstance(action, str) or action not in actions:
+            return jsonify(ok=False, message="action 必須是 start、measure、finish 或 cancel"), 400
+        return reply(actions[action]())
+
     return app
 
 
@@ -79,7 +95,8 @@ def build_controllers(simulate):
     # 先建立所有水泵物件，確保一開始全部都是關閉狀態
     pumps = [Pump(p["pump_pin"]) for p in config.POTS]
     return [WateringController(SoilSensor(p["channel"]), pump,
-                               load_calibration(p["channel"]), name=p["name"])
+                               load_calibration(p["channel"]), name=p["name"],
+                               save=functools.partial(save_calibration, p["channel"]))
             for p, pump in zip(config.POTS, pumps)]
 
 

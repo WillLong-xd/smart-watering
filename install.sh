@@ -7,5 +7,5 @@ sudo raspi-config nonint do_spi 0   # 0 代表「開啟」
 
 echo
 echo "安裝完成。請重新開機（sudo reboot），接著依序執行："
-echo "  python3 calibrate.py   # 校正感測器"
 echo "  python3 app.py         # 啟動系統"
+echo "  再開啟網頁，按「校正感測器」"

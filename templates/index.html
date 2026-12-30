@@ -170,7 +170,7 @@
   <p>瀏覽器只准 HTTPS 網頁使用麥克風，所以要換到樹莓派的另一個網址。</p>
   <p><strong>接下來會看到紅色的「連線不是私人連線」警告。</strong>這是因為憑證由你的樹莓派自己產生。請確認網址是 <strong id="secureHost"></strong>，再按「進階」，然後按「繼續前往」。</p>
   <p>換過去之後，再按一次「按一下說話」，並允許使用麥克風。</p>
-  <p class="muted">說話的聲音通常會由瀏覽器傳給 Google 等語音服務轉成文字，不會經過樹莓派。</p>
+  <p class="muted">說話的聲音會由瀏覽器傳給 Google 等語音服務轉成文字。手機不支援時會改用錄音，並先告訴你。</p>
   <button id="goSecure" class="primary">前往</button>
   <button id="closeSecure" class="plain">取消</button>
 </dialog>
@@ -507,50 +507,36 @@ async function ask(text) {
 }
 
 // ---- 按一下說話 ----
-// 由瀏覽器把聲音轉成文字，轉好就直接送出。麥克風只有 HTTPS 網頁能用。
+// 把聲音轉成文字，轉好就直接送出。麥克風只有 HTTPS 網頁能用。
 const HTTPS_PORT = {{ https_port|tojson }};
 const SECURE_URL = `https://${location.hostname}:${HTTPS_PORT}/`;
 const SpeechInput = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-const TALK_ERRORS = {
-  "not-allowed": "沒有麥克風權限。請按網址列左邊的圖示，把「麥克風」改成允許，再試一次。",
-  "service-not-allowed": "這支裝置不允許語音輸入。請確認 Chrome 和 Google 應用程式有麥克風權限，或改用打字。",
-  "no-speech": "沒有聽到聲音，請再按一次並靠近一點說。",
-  "audio-capture": "找不到麥克風，或麥克風正被其他程式使用。",
-  "network": "語音轉文字需要網際網路，請檢查網路，或改用打字。",
-  "language-not-supported": "這個瀏覽器不支援中文語音輸入，請改用打字。",
+const RECORD_KEY = "recordVoice";  // 這支手機不能直接辨識，之後都用錄音
+const START_MS = 5000;     // 按下後多久沒有開始聽，就當作手機不支援
+const RECORD_MS = 10000;   // 最多錄幾秒
+const SILENCE_MS = 1300;   // 說完後安靜多久就自動送出
+const SAMPLE_RATE = 16000;
+const NO_SPEECH = "沒有聽到聲音，請再按一次並靠近一點說。";
+const RECORD_NOTICE = "按「按一下說話」後，錄音會經由樹莓派傳給 Google Gemini 轉成文字。使用免費版時，Google 可能會用錄音改進產品。";
+const MIC_ERRORS = {
+  NotAllowedError: "沒有麥克風權限。請按網址列左邊的圖示，把「麥克風」改成允許；也請到手機的「設定」→「應用程式」，確認這個瀏覽器可以使用麥克風。",
+  NotFoundError: "找不到麥克風。",
+  NotReadableError: "麥克風正被其他程式使用，請關閉後再試一次。",
 };
-let listening = null;
+let listening = null, silentTries = 0;  // listening 是正在聽的那一次，press 是再按一下按鈕時要做的事
 
 function talkNote(text) {
   $("talkNote").textContent = text;
   $("talkNote").hidden = !text;
 }
 
-function listen() {
-  const recognition = new SpeechInput();
-  let heard = "", error = "";
-  recognition.lang = "zh-TW";
-  recognition.onresult = event => heard = event.results[event.results.length - 1][0].transcript.trim();
-  recognition.onerror = event => error = event.error;
-  recognition.onend = () => {  // 結束時才送出，避免同一句話送出兩次
-    if (listening !== recognition) return;  // 使用者按了取消
-    stopListening();
-    if (heard) ask(heard);
-    else talkNote(TALK_ERRORS[error] ?? (error && error !== "aborted"
-      ? `語音輸入失敗（${error}），請再試一次或改用打字。` : TALK_ERRORS["no-speech"]));
-  };
-  listening = recognition;
+function startListening(turn, text) {
+  listening = turn;
   round++;  // 被打斷的提醒，聽完後再唸
   if (canSpeak) speechSynthesis.cancel();
-  $("talk").textContent = "正在聽…（再按一下取消）";
+  $("talk").textContent = text;
   $("talk").classList.add("listening");
   talkNote("");
-  try {
-    recognition.start();
-  } catch {
-    stopListening();
-    talkNote("無法開始語音輸入，請再按一次。");
-  }
 }
 
 function stopListening() {
@@ -560,14 +546,159 @@ function stopListening() {
   replayAlerts();
 }
 
-$("talk").onclick = () => {
-  if (listening) {
-    const recognition = listening;
+// 先用瀏覽器內建的辨識，速度較快；有些手機沒有這項服務，就改用錄音
+function listen() {
+  const recognition = new SpeechInput();
+  let heard = "", error = "", timer = 0;
+  const finish = () => {
+    clearTimeout(timer);
+    if (listening !== turn) return;  // 使用者按了取消，或已經處理過
     stopListening();
+    if (heard) {
+      silentTries = 0;
+      ask(heard);
+    } else if (error && !["no-speech", "aborted"].includes(error)) useRecording(error);
+    else if (++silentTries >= 2) useRecording(error || "no-result");
+    else talkNote(NO_SPEECH);
+  };
+  const turn = {press() { stopListening(); clearTimeout(timer); recognition.abort(); }};
+  recognition.lang = "zh-TW";
+  recognition.onstart = () => {
+    clearTimeout(timer);
+    timer = 0;
+  };
+  recognition.onresult = event => heard = event.results[event.results.length - 1][0].transcript.trim();
+  recognition.onerror = event => error = event.error;
+  recognition.onend = finish;  // 結束時才送出，避免同一句話送出兩次
+  startListening(turn, "正在聽…（再按一下取消）");
+  const checkStart = async () => {
+    const permission = await navigator.permissions?.query({name: "microphone"}).catch(() => null);
+    if (listening !== turn || !timer) return;
+    if (permission?.state === "prompt") {  // 使用者還在看麥克風的詢問視窗，繼續等
+      timer = setTimeout(checkStart, START_MS);
+      return;
+    }
+    error = "no-start";
+    finish();
     recognition.abort();
-  } else if (window.isSecureContext) {
-    if (SpeechInput) listen();
-    else talkNote("這個瀏覽器不能語音輸入，請改用 Chrome 開啟，或直接打字。");
+  };
+  timer = setTimeout(checkStart, START_MS);
+  try {
+    recognition.start();
+  } catch (exception) {
+    error = exception.name;
+    finish();
+  }
+}
+
+// 錄音會傳到不同的地方，所以先說明，等使用者再按一次才開始錄
+function useRecording(code) {
+  if (!canIdentify) {
+    talkNote(`這支手機不能直接語音輸入（代碼：${code}）。設定 Gemini 金鑰後可以改用錄音，現在請先打字。`);
+    return;
+  }
+  localStorage.setItem(RECORD_KEY, "1");
+  talkNote(`這支手機不能直接語音輸入（代碼：${code}），已改用錄音。${RECORD_NOTICE}請再按一次開始說話。`);
+}
+
+async function record() {
+  const chunks = [], context = new AudioContext();  // 要在按下的當時建立，手機才允許使用
+  let stream = null, recorder = null, timer = 0;
+  const turn = {press() { if (recorder?.state === "recording") recorder.stop(); else cancel(); }};
+  const release = () => {
+    clearInterval(timer);
+    stream?.getTracks().forEach(track => track.stop());
+  };
+  const cancel = () => {
+    release();
+    context.close();
+    if (listening === turn) stopListening();
+  };
+  const fail = text => { cancel(); talkNote(text); };
+  startListening(turn, "準備中…（再按一下取消）");
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    if (listening !== turn) return release();
+    await context.resume();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    context.createMediaStreamSource(stream).connect(analyser);
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = event => chunks.push(event.data);
+    const stopped = new Promise((done, failed) => {
+      recorder.onstop = done;
+      recorder.onerror = event => failed(event.error);
+    });
+    recorder.start();
+    $("talk").textContent = "正在聽…說完會自動送出（或再按一下）";
+
+    // 聲音明顯大於背景時算開始說話，之後安靜一段時間就結束
+    const samples = new Float32Array(analyser.fftSize), started = Date.now();
+    let floor = 1, spoke = false, lastVoice = 0, timedOut = false;
+    timer = setInterval(() => {
+      analyser.getFloatTimeDomainData(samples);
+      const level = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length), now = Date.now();
+      floor = Math.min(floor, Math.max(level, 0.002));
+      if (level > Math.max(0.008, floor * 3)) { spoke = true; lastVoice = now; }
+      timedOut = now - started > RECORD_MS;
+      if (recorder.state === "recording" && (timedOut || spoke && now - lastVoice > SILENCE_MS)) recorder.stop();
+    }, 100);
+    await stopped;
+    release();
+    if (timedOut && !spoke) return fail(NO_SPEECH);
+
+    recorder = null;  // 從這裡開始再按一下就是取消
+    $("talk").textContent = "轉成文字中…（再按一下取消）";
+    const wav = await toWav(await context.decodeAudioData(await new Blob(chunks).arrayBuffer()));
+    const data = await postWav(wav);
+    if (listening !== turn) return;
+    cancel();
+    if (data.ok) ask(data.text);
+    else {
+      talkNote(data.message);
+      speak(data.message);
+    }
+  } catch (error) {
+    if (listening !== turn) return release();
+    fail(MIC_ERRORS[error.name] ? `${MIC_ERRORS[error.name]}（代碼：${error.name}）`
+      : `錄音失敗，請再試一次或改用打字。（代碼：${error.name}）`);
+  }
+}
+
+// Gemini 支援 WAV，但各瀏覽器錄出的格式不同，所以先統一轉成 16 kHz 單聲道
+async function toWav(audio) {
+  const length = Math.ceil(audio.duration * SAMPLE_RATE);
+  const offline = new OfflineAudioContext(1, length, SAMPLE_RATE), source = offline.createBufferSource();
+  source.buffer = audio;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, SAMPLE_RATE, true); view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((x, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+  return view.buffer;
+}
+
+async function postWav(wav) {
+  try {
+    const r = await fetch("/api/transcribe", {method: "POST", headers: {"Content-Type": "audio/wav"}, body: wav});
+    return await r.json();
+  } catch {
+    return {ok: false, message: "無法連線到澆水系統，請檢查網路後再試一次。"};
+  }
+}
+
+$("talk").onclick = () => {
+  if (listening) listening.press();
+  else if (window.isSecureContext) {
+    if (localStorage.getItem(RECORD_KEY) && canIdentify) record();
+    else if (SpeechInput) listen();
+    else useRecording("no-api");
   } else if (HTTPS_PORT) {
     $("secureHost").textContent = `${location.hostname}:${HTTPS_PORT}`;
     $("secure").showModal();

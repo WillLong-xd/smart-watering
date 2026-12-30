@@ -965,6 +965,29 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertIn("網路", message)
 
+    def test_recording_becomes_text_only(self):
+        wav = b"RIFF\0\0\0\0WAVEsound"
+
+        def send(data, reply=None):
+            replies = [io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [
+                {"text": json.dumps(reply)}]}}]}).encode())]
+            with patch("urllib.request.urlopen", side_effect=replies) as urlopen:
+                r = self.web.post("/api/transcribe", data=data)
+            self.c.step()
+            return r.status_code, r.get_json(), urlopen
+        self.assertIn("金鑰", send(wav)[1]["message"])
+        plant_id.write_private(plant_id.KEY_FILE, "secret")
+        code, data, urlopen = send(wav, {"heard": True, "text": " 幫我澆水 "})
+        self.assertEqual((code, data["text"]), (200, "幫我澆水"))
+        sound = json.loads(urlopen.call_args.args[0].data)["contents"][0]["parts"][0]["inline_data"]
+        self.assertEqual((sound["mime_type"], plant_id.base64.b64decode(sound["data"])), ("audio/wav", wav))
+        self.assertEqual(send(wav, {"heard": False, "text": "幫我澆水"})[0], 422)
+        with self.assertLogs("plant_id", "WARNING"):
+            self.assertEqual(send(wav, {"heard": True, "text": None})[0], 503)
+        for bad in (b"", b"not audio", b"RIFF" + b"x" * config.MAX_AUDIO_BYTES):
+            self.assertEqual(send(bad)[0], 400)
+        self.assertEqual(self.pump.runs, [])  # 轉文字本身不會澆水
+
     def test_bad_requests(self):
         for body in (None, [], {}, {"text": 1}, {"text": " "}, {"text": "停" * (voice.MAX_TEXT + 1)}):
             self.assertEqual(self.web.post("/api/pots/1/ask", json=body).status_code, 400)

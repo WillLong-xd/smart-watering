@@ -80,6 +80,16 @@ ASK_PROMPT = """你是盆栽自動澆水系統的助理，用繁體中文回答�
 ASK_SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
 
 
+TRANSCRIBE_PROMPT = """把錄音裡的人聲逐字寫成台灣用的繁體中文，不要回答、翻譯、摘要或補充。
+內容可能和盆栽或自動澆水有關，但只能寫真的聽到的字。
+沒有人聲、只有雜音或聽不清楚時，heard 填 false，text 填空字串，不可以猜。"""
+TRANSCRIBE_SCHEMA = {
+    "type": "object",
+    "properties": {"heard": {"type": "boolean"}, "text": {"type": "string"}},
+    "required": ["heard", "text"],
+}
+
+
 class IdentifyError(Exception):
     """辨識或取得建議失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼，
     等不到回應時是 TIMEOUT，其他情況是 None。"""
@@ -311,6 +321,21 @@ class GeminiIdentifier:
             raise IdentifyError("這次沒有得到回答，請再問一次") from exc
         return " ".join(answer.split())[:300]
 
+    def transcribe(self, audio):
+        """把 WAV 錄音轉成文字；沒有聽到人聲時回傳空字串。"""
+        key = load_key()
+        if not key:
+            raise IdentifyError("尚未設定 Gemini 金鑰，不能用錄音輸入，請改用打字")
+        sound = {"inline_data": {"mime_type": "audio/wav", "data": base64.b64encode(audio).decode()}}
+        reply = generate(key, request_body([sound, {"text": TRANSCRIBE_PROMPT}], TRANSCRIBE_SCHEMA))
+        try:
+            result = answer_json(reply)
+            text = result["text"] if result["heard"] is True else ""
+            return " ".join(text.split())
+        except BAD_REPLY as exc:
+            log.warning("看不懂 Gemini 的回答：%.500s", reply)
+            raise IdentifyError("這次沒有轉成文字，請再說一次") from exc
+
 
 def request_body(parts, schema):
     return {
@@ -397,6 +422,9 @@ class SimulatedIdentifier:
                 "sources": [{"title": "印度榕", "url": "https://zh.wikipedia.org/wiki/印度榕"}],
             },
         }
+
+    def transcribe(self, audio):
+        return "現在濕度多少"
 
     def answer(self, question, plant, situation):
         return "這是模擬的回答。實際使用時，會由 Gemini 依照你的植物回答。"

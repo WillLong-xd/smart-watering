@@ -51,6 +51,9 @@ CAMERA_TIMEOUT = 8         # 幾秒內沒有新畫面就視為攝影機異常
 CAMERA_IDLE_SECONDS = 5    # 沒有人看畫面幾秒後關閉攝影機
 MAX_PHOTO_BYTES = 5_000_000  # 單張照片的大小上限
 
+# ---- 語音輸入 ----
+MAX_AUDIO_BYTES = 1_000_000  # 手機錄音的大小上限；網頁最多錄 10 秒，約 320 KB
+
 # ---- 植物辨識 ----
 # gemini-3.8-flash 的免費版常常忙碌或等不到回應，所以用反應快的 Flash-Lite
 GEMINI_MODEL = "gemini-3.5-flash-lite"

@@ -80,6 +80,22 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     def stop():
         return reply_all([c.emergency_stop() for c in controllers])
 
+    @app.post("/api/transcribe")
+    def transcribe():
+        """手機不能自己辨識語音時，把錄音轉成文字；只回傳文字，不會執行指令，也不儲存錄音。"""
+        if not request.content_length or request.content_length > config.MAX_AUDIO_BYTES:
+            return jsonify(ok=False, message="錄音是空的或太長"), 400
+        audio = request.get_data()
+        if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+            return jsonify(ok=False, message="錄音必須是 WAV 格式"), 400
+        try:
+            text = identifier.transcribe(audio)
+        except plant_id.IdentifyError as exc:
+            return jsonify(ok=False, message=str(exc)), 503
+        if not text:
+            return jsonify(ok=False, message="沒有聽清楚，請靠近手機再說一次"), 422
+        return jsonify(ok=True, text=text[:voice.MAX_TEXT])
+
     @app.post("/api/pots/<int:number>/ask")
     def ask(number):
         """處理說出或輸入的一句話；停止、澆水與查濕度不需要網路。"""

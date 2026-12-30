@@ -55,7 +55,8 @@
     .multi .auto { width: 100%; }
     .multi .title { flex-wrap: wrap; }
   }
-  .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
+  /* 照片依原本的比例完整顯示；太高時縮小，兩側留底色 */
+  .photo { display: block; width: 100%; max-height: 60vh; object-fit: contain; background: #e3e8df; border-radius: 8px; margin-bottom: 12px; }
   .shoot, .identify, .showEvents { margin-top: 8px; }
   .showCare { margin-bottom: 12px; }
   fieldset { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; margin: 0 0 12px; padding: 12px; }
@@ -98,6 +99,8 @@
   dialog button + button { margin-top: 8px; }
   .view { position: relative; aspect-ratio: 16 / 9; background: #1f2b22; border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
   .view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .view.whole { aspect-ratio: auto; }
+  .view.whole img { height: auto; max-height: 50vh; }
   .view p { position: absolute; inset: 0; margin: 0; padding: 16px; display: grid; place-items: center; text-align: center; color: #fff; }
   .primary { background: #2f7d4f; color: #fff; }
   [hidden] { display: none !important; }
@@ -527,6 +530,7 @@ function cameraMode(shot, imported = false) {
   $("shutter").hidden = shot;
   $("usePhoto").hidden = $("retake").hidden = !shot;
   cam.imported = imported;
+  $("cameraImage").parentElement.classList.toggle("whole", imported);  // 匯入的照片比例不一定，外框跟著照片
   $("retake").textContent = imported ? "改用攝影機拍攝" : "重新拍攝";
   $("usePhoto").disabled = $("retake").disabled = $("importPhoto").disabled = false;
   $("cameraHint").textContent = shot ? "照片清楚嗎？植物的葉子要看得清楚，之後才容易辨識。"
@@ -610,6 +614,7 @@ $("photoFile").onchange = async () => {
   const run = ++cam.run, wasLive = $("usePhoto").hidden;
   $("shutter").disabled = $("usePhoto").disabled = $("retake").disabled = $("importPhoto").disabled = true;
   $("cameraImage").hidden = true;
+  $("cameraImage").parentElement.classList.remove("whole");
   $("cameraStatus").textContent = "正在讀取照片…";
   const blob = await shrinkPhoto(file).catch(() => null);
   if (run !== cam.run) return;  // 讀取時已關閉視窗

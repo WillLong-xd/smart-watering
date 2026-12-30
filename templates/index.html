@@ -697,7 +697,7 @@ $("reshoot").onclick = () => {
   openCamera(ident.pot);
   speak("請把攝影機對準植物，再按拍照。");
 };
-const identifyClosed = () => speak("已取消辨識，植物名稱沒有變更。");
+const identifyClosed = () => speak(plants[ident.pot] ? "已取消，植物種類沒有變更。" : "已取消，還沒有設定植物種類。");
 $("closeIdentify").onclick = () => { $("identify").close(); identifyClosed(); };
 $("identify").addEventListener("cancel", identifyClosed);
 $("identify").addEventListener("close", () => ident.run++);

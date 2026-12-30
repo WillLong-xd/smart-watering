@@ -5,6 +5,7 @@
 因此不會發生兩邊同時啟動水泵的情況。
 """
 import logging
+import statistics
 import threading
 import time
 from collections import deque
@@ -17,11 +18,14 @@ log = logging.getLogger(__name__)
 
 
 class WateringController:
-    def __init__(self, sensor, pump, calibration, clock=time.monotonic, name="植物"):
+    def __init__(self, sensor, pump, calibration, clock=time.monotonic, name="植物",
+                 save=None):
         self._name = name
         self._sensor = sensor
         self._pump = pump
         self._calibration = calibration  # (dry, wet) 或 None
+        self._save = save  # 儲存校正值的函式 save(dry, wet)；模擬模式不儲存
+        self._cal = None   # 網頁校正的進度；不是 None 就代表校正中，期間一律不澆水
         self._clock = clock
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -46,6 +50,8 @@ class WateringController:
     def request_manual(self):
         """要求手動澆水一次，回傳 (是否接受, 訊息)。"""
         with self._lock:
+            if self._cal:
+                return False, "感測器校正中，暫時無法澆水"
             if self._pumping or self._manual_pending:
                 return False, "水泵正在運作中"
             if self._too_wet():
@@ -59,8 +65,10 @@ class WateringController:
     def set_auto(self, enabled):
         """開關自動澆水；重新開啟時會解除鎖定。"""
         with self._lock:
+            if self._cal:
+                return False, "感測器校正中，請先完成或取消校正"
             if enabled and self._calibration is None:
-                return False, "尚未校正感測器，請先執行 calibrate.py"
+                return False, "尚未校正感測器，請先按「校正感測器」"
             self._auto = enabled
             self._locked = False
             self._auto_tries = 0
@@ -72,9 +80,56 @@ class WateringController:
         with self._lock:
             self._manual_pending = False
             self._auto = False
+            if self._cal:
+                self._cal["enable_auto"] = False
             self._pump.stop()
             self._add_event("緊急停止")
         return True, "水泵已停止，自動澆水已關閉"
+
+    # 校正流程：開始 → 量乾土 → 量濕土（成功就儲存）→ 感測器插回植物後按完成。
+    # 最後一步不能省：感測器還在移動時讀值會偏乾，太早恢復會誤觸發自動澆水。
+
+    def start_calibration(self):
+        with self._lock:
+            if self._cal:
+                return False, "已經在校正中"
+            if self._pumping or self._manual_pending:
+                return False, "水泵正在運作中，請稍後再校正"
+            self._cal = {
+                "step": "dry", "dry": None, "measuring": False, "values": [], "error": None,
+                "enable_auto": self._calibration is None,  # 第一次校正完成後開啟自動澆水
+            }
+            self._add_event("開始校正，暫停澆水")
+        return True, "開始校正，期間不會澆水"
+
+    def measure_calibration(self):
+        """要求量測目前步驟的土；實際讀取由背景執行緒進行。"""
+        with self._lock:
+            if not self._cal or self._cal["step"] == "done":
+                return False, "目前沒有需要量測的步驟"
+            if self._cal["measuring"]:
+                return False, "正在量測中"
+            self._cal.update(measuring=True, values=[], error=None)
+        self._wake.set()
+        return True, "量測中，請勿移動感測器"
+
+    def finish_calibration(self):
+        with self._lock:
+            if not self._cal or self._cal["step"] != "done":
+                return False, "校正尚未完成"
+            if self._cal["enable_auto"]:
+                self._auto = True
+            self._end_calibration()
+            state = "開啟" if self._auto else "關閉"
+        return True, f"校正完成，自動澆水目前為{state}"
+
+    def cancel_calibration(self):
+        with self._lock:
+            if not self._cal or self._cal["step"] == "done":
+                return False, "目前沒有可取消的校正"
+            self._end_calibration()
+            self._add_event("取消校正")
+        return True, "已取消校正，校正值沒有變更"
 
     def status(self):
         with self._lock:
@@ -89,6 +144,13 @@ class WateringController:
                 "auto": self._auto,
                 "locked": self._locked,
                 "calibrated": self._calibration is not None,
+                "calibration": self._cal and {
+                    "step": self._cal["step"],
+                    "measuring": self._cal["measuring"],
+                    "count": len(self._cal["values"]),
+                    "total": config.CALIBRATION_READS,
+                    "error": self._cal["error"],
+                },
                 "error": self._error,
                 "soak_remaining": self._remaining(config.SOAK_SECONDS),
                 "events": list(self._events),
@@ -126,6 +188,10 @@ class WateringController:
         """執行一輪：先處理手動要求，再量測並判斷自動澆水。"""
         with self._lock:
             manual = self._manual_pending
+            measuring = self._cal is not None and self._cal["measuring"]
+        if measuring:
+            self._calibration_read()
+            return
         if manual:
             self._water("手動", config.MANUAL_SECONDS)
             return
@@ -158,8 +224,63 @@ class WateringController:
             recovering = self._good_reads < config.RECOVERY_READS
             self._error = "感測器恢復中，確認讀值穩定" if recovering else None
 
+    def _calibration_read(self):
+        """校正時每輪讀一次，讀滿次數後取中位數。"""
+        with self._lock:
+            cal = self._cal
+            if not cal:
+                return
+        try:
+            raw, error = self._sensor.read_calibration(cal["step"]), None
+        except (SensorError, OSError) as exc:
+            raw, error = None, f"量測失敗：{exc}"
+        with self._lock:
+            if self._cal is not cal:
+                return  # 讀取期間使用者取消了校正
+            if error:
+                cal.update(measuring=False, values=[], error=error)
+                return
+            self._raw = raw
+            cal["values"].append(raw)
+            if len(cal["values"]) < config.CALIBRATION_READS:
+                return
+            value = statistics.median(cal["values"])
+            cal.update(measuring=False, values=[])
+            if cal["step"] == "dry":
+                cal.update(step="wet", dry=value)
+            else:
+                self._apply_calibration(cal, value)
+
+    def _apply_calibration(self, cal, wet):
+        dry = cal["dry"]
+        if dry - wet < config.CALIBRATION_MIN_DIFF:
+            cal["error"] = (f"乾土（{dry:g}）應該明顯大於濕土（{wet:g}）。"
+                            "請確認感測器在濕土中再量一次，或取消後重新開始。")
+            return
+        try:
+            if self._save:
+                self._save(dry, wet)
+        except (OSError, ValueError) as exc:
+            log.exception("無法儲存校正值")
+            cal["error"] = f"無法儲存校正值：{exc}"
+            return
+        self._calibration = (dry, wet)
+        cal["step"] = "done"
+        self._add_event(f"校正成功：乾 {dry:g}、濕 {wet:g}")
+
+    def _end_calibration(self):
+        """離開校正模式；清掉舊濕度並立刻重新量測。"""
+        self._cal = None
+        self._moisture = None
+        self._locked = False
+        self._auto_tries = 0
+        self._next_read = 0
+        self._wake.set()
+
     def _should_auto_water(self):
         with self._lock:
+            if self._cal:
+                return False
             if self._error or self._moisture is None or self._too_wet():
                 return False
             if self._remaining(config.SOAK_SECONDS) > 0:
@@ -181,7 +302,7 @@ class WateringController:
             # 重新確認：等待期間使用者可能剛按下緊急停止
             allowed = self._manual_pending if kind == "手動" else self._auto
             self._manual_pending = False
-            if self._stopping or not allowed:
+            if self._stopping or self._cal or not allowed:
                 return
             if kind == "自動":
                 self._auto_tries += 1

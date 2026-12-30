@@ -1,4 +1,7 @@
-"""感測器校正：分別量測乾土與濕土，結果存入 calibration.json。"""
+"""感測器校正（指令版）：分別量測乾土與濕土，結果存入 calibration.json。
+
+平常直接用網頁上的校正按鈕即可，這支程式是備用的。
+"""
 import statistics
 import time
 
@@ -10,7 +13,7 @@ def measure(sensor, prompt):
     input(prompt)
     print("量測中，請勿移動感測器…")
     values = []
-    for _ in range(10):
+    for _ in range(config.CALIBRATION_READS):
         values.append(sensor.read_raw())
         time.sleep(0.5)
     value = statistics.median(values)
@@ -32,7 +35,7 @@ def calibrate(pot):
         sensor.close()
 
     # 我們的感測器是數值越大越乾，所以乾土的數值必須明顯較大
-    if dry - wet < 50:
+    if dry - wet < config.CALIBRATION_MIN_DIFF:
         print("校正失敗：乾土的數值應該明顯大於濕土，請確認乾濕順序與接線。")
         return
     save_calibration(pot["channel"], dry, wet)

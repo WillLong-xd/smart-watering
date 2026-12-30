@@ -68,6 +68,10 @@ class SoilSensor:
             time.sleep(0.01)
         return check_samples(samples)
 
+    def read_calibration(self, step):
+        """校正用讀值；step 為 "dry" 或 "wet"，真實感測器直接讀取即可。"""
+        return self.read_raw()
+
     def close(self):
         self._spi.close()
 
@@ -146,6 +150,10 @@ class SimulatedSoil:
             self._update()
             raw = self.DRY + (self.WET - self.DRY) * self._moisture / 100
         return round(raw + random.uniform(-3, 3))
+
+    def read_calibration(self, step):
+        """模擬模式無法真的移動感測器，直接假裝已插入乾土或濕土。"""
+        return round((self.DRY if step == "dry" else self.WET) + random.uniform(-3, 3))
 
     def on(self):
         with self._lock:

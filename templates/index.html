@@ -24,8 +24,14 @@
   button { width: 100%; min-height: 48px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
   button:focus-visible { outline: 3px solid #7fa6d6; outline-offset: 2px; }
-  .water { background: #2f7d4f; color: #fff; }
+  .water, .calNext { background: #2f7d4f; color: #fff; }
   #stop { background: #a5331b; color: #fff; margin-bottom: 12px; }
+  .plain { background: #e3e8df; color: inherit; }
+  .calibrate { margin-top: 8px; }
+  .cal { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; padding: 12px; margin-top: 8px; }
+  .cal p { margin: 0 0 10px; }
+  .cal button + button { margin-top: 8px; }
+  .calError { color: #7c2712; }
   .auto { width: auto; min-height: 44px; padding: 0 16px; background: #e3e8df; color: inherit; }
   /* 訊息在卡片上方，預留兩行空間並靠下對齊，出現或消失時版面不會跳動 */
   .message { display: flex; align-items: flex-end; min-height: 3em; margin: 0 0 6px; }
@@ -76,6 +82,14 @@
     <div class="row"><span>水泵</span><strong class="pump">--</strong></div>
     <div class="row"><span>自動澆水：<strong class="autoState">--</strong></span><button class="auto" disabled>--</button></div>
     <button class="water" disabled>手動澆水一次</button>
+    <button class="calibrate plain" disabled>校正感測器</button>
+    <div class="cal" hidden>
+      <strong class="calTitle"></strong>
+      <p class="calText"></p>
+      <p class="calError" role="alert" hidden></p>
+      <button class="calNext"></button>
+      <button class="calCancel plain">取消校正</button>
+    </div>
     <h3>最近紀錄</h3>
     <ul class="events"></ul>
   </section>
@@ -94,7 +108,31 @@ function setAlert(el, text) {
   el.hidden = !text;
 }
 
-const canWater = s => !s.pumping && !s.too_wet && !s.soak_remaining;
+const canWater = s => !s.calibration && !s.pumping && !s.too_wet && !s.soak_remaining;
+
+const CAL_STEPS = {
+  dry: {title: "步驟 1／3：乾土", text: "把感測器插入乾土，插好後按「量測乾土」。", button: "量測乾土"},
+  wet: {title: "步驟 2／3：濕土", text: "把感測器插入剛澆透的濕土，插好後按「量測濕土」。", button: "量測濕土"},
+  done: {title: "步驟 3／3：插回植物", text: "校正值已儲存。把感測器插回植物的土裡，再按「完成」恢復澆水功能。", button: "完成"},
+};
+
+function renderCalibration(q, s) {
+  const c = s.calibration;
+  q("calibrate").hidden = !!c;
+  q("calibrate").disabled = s.pumping;
+  q("calibrate").textContent = s.calibrated ? "重新校正感測器" : "校正感測器";
+  q("cal").hidden = !c;
+  if (!c) return;
+  const step = CAL_STEPS[c.step];
+  q("calTitle").textContent = step.title;
+  q("calText").textContent = c.measuring ? "量測中，請勿移動感測器…"
+    : step.text + (c.step === "done" ? "" : "校正期間不會澆水；若要取消，請先把感測器插回植物。");
+  setAlert(q("calError"), c.error ?? "");
+  q("calNext").textContent = c.measuring ? `量測中 ${c.count}／${c.total}` : step.button;
+  q("calNext").disabled = c.measuring;
+  q("calCancel").hidden = c.step === "done";
+  q("calCancel").disabled = false;
+}
 
 function render(pot, s) {
   const q = name => pot.querySelector("." + name);
@@ -107,14 +145,16 @@ function render(pot, s) {
   q("detail").textContent = `低於 ${s.threshold}% 自動澆水\n${s.wet_limit}% 以上無法澆水\nADC 原始值 ${s.raw ?? "--"}`;
 
   q("pump").textContent = s.pumping ? "運作中" : "停止";
-  q("autoState").textContent = s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
+  q("autoState").textContent = s.calibration ? "校正中暫停" : s.locked ? "已鎖定" : s.auto ? "開啟" : "關閉";
   q("auto").textContent = s.locked ? "解除鎖定" : s.auto ? "關閉" : "開啟";
-  q("auto").disabled = false;
+  q("auto").disabled = !!s.calibration;
   q("water").disabled = !canWater(s);
-  q("water").textContent = s.too_wet ? "濕度已達上限" : s.soak_remaining && !s.pumping ? `等待滲透 ${s.soak_remaining} 秒` : "手動澆水一次";
+  q("water").textContent = s.calibration ? "校正中，暫停澆水" : s.too_wet ? "濕度已達上限" : s.soak_remaining && !s.pumping ? `等待滲透 ${s.soak_remaining} 秒` : "手動澆水一次";
+
+  renderCalibration(q, s);
 
   const alerts = [];
-  if (!s.calibrated) alerts.push("感測器尚未校正，自動澆水停用。請執行 calibrate.py。");
+  if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
   if (s.error) alerts.push(s.error);
   if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
   setAlert(q("note"), alerts.join(" "));
@@ -136,7 +176,7 @@ async function refresh() {
     $("offline").hidden = true;
   } catch {
     $("offline").hidden = false;
-    document.querySelectorAll(".water, .auto").forEach(b => b.disabled = true);
+    document.querySelectorAll(".water, .auto, .calibrate, .cal button").forEach(b => b.disabled = true);
   }
 }
 
@@ -172,6 +212,11 @@ pots.forEach((pot, i) => {
   pot.querySelector(".water").onclick = () => send(api + "water", message);
   pot.querySelector(".auto").onclick = () =>
     send(api + "auto", message, {enabled: states[i].locked || !states[i].auto});
+  const calibrate = action => send(api + "calibration", message, {action});
+  pot.querySelector(".calibrate").onclick = () => calibrate("start");
+  pot.querySelector(".calCancel").onclick = () => calibrate("cancel");
+  pot.querySelector(".calNext").onclick = () =>
+    calibrate(states[i].calibration?.step === "done" ? "finish" : "measure");
 });
 
 (async function poll() {

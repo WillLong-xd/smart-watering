@@ -15,6 +15,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 import camera as cam
 import config
+import https_server
 import plant_id
 import voice
 from controller import WateringController
@@ -29,6 +30,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     camera = camera or cam.Camera()
     identifier = identifier or plant_id.GeminiIdentifier()
     app = Flask(__name__)
+    app.config["HTTPS_PORT"] = None  # HTTPS 開啟成功後由 main() 填入
 
     def pot(number):
         """網址中的編號從 1 開始。"""
@@ -55,6 +57,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
                                has_camera=camera.available(),
                                can_identify=identifier.available(),
                                max_name=plant_id.MAX_NAME, max_ask=voice.MAX_TEXT,
+                               https_port=app.config["HTTPS_PORT"],
                                species=[p["species"] for p in plants],
                                profiles=config.MOISTURE_PROFILES,
                                cares=[(p["species"] or {}).get("care") for p in plants])
@@ -316,10 +319,13 @@ def main():
     identifier = plant_id.SimulatedIdentifier() if args.simulate else plant_id.GeminiIdentifier()
     for controller in controllers:
         controller.start()
+    app = create_app(controllers, args.simulate, camera, identifier)
     print(f"網頁已啟動：http://localhost:{config.PORT}（手機請改用這台機器的 IP）")
     try:
-        create_app(controllers, args.simulate, camera, identifier).run(
-            host=config.HOST, port=config.PORT, threaded=True)
+        if https_server.start(app, config.HOST, config.HTTPS_PORT):
+            app.config["HTTPS_PORT"] = config.HTTPS_PORT
+            print(f"語音按鈕用的網頁：https://localhost:{config.HTTPS_PORT}（按網頁上的「按一下說話」會自動前往）")
+        app.run(host=config.HOST, port=config.PORT, threaded=True)
     finally:
         for controller in controllers:
             controller.emergency_stop()  # 先讓所有水泵停下，再逐一收尾

@@ -9,3 +9,6 @@ photos/
 plants.json
 gemini_key.txt
 *.tmp
+# HTTPS 憑證與私密金鑰，每台樹莓派自己產生（絕對不可上傳）
+https_cert.pem
+https_key.pem

@@ -1,12 +1,15 @@
 """不需硬體的測試。在 smart_watering 資料夾執行：python -m unittest discover tests"""
 import io
 import json
+import socket
+import ssl
 import sys
 import tempfile
 import threading
 import unittest
 import time
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +20,7 @@ import config
 from app import create_app, pot_name, setup_options
 from controller import WateringController
 import hardware
+import https_server
 import plant_id
 import plant_wiki
 import voice
@@ -831,7 +835,7 @@ class IdentifyTest(unittest.TestCase):
 
     def test_private_files_are_not_uploaded(self):
         ignored = (Path(plant_id.__file__).parent / ".gitignore").read_text(encoding="utf-8").split()
-        for name in ("gemini_key.txt", "plants.json", "photos/", "*.tmp"):
+        for name in ("gemini_key.txt", "plants.json", "photos/", "*.tmp", "https_key.pem", "https_cert.pem"):
             self.assertIn(name, ignored)
 
 
@@ -976,6 +980,43 @@ class VoiceTest(unittest.TestCase):
             self.c.step()
             self.assertFalse(self.c.status()["auto_pumping"])
         self.assertEqual(seen, [True, False])
+
+
+class HttpsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("CERT_FILE", "KEY_FILE"):
+            patcher = patch.object(https_server, name, Path(folder.name) / f"{name}.pem")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.c = WateringController(FakeSensor(80), FakePump(), (DRY, WET))
+        self.app = create_app([self.c])
+
+    def test_stop_works_while_another_phone_hangs(self):
+        server = https_server.start(self.app, "127.0.0.1", 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(https_server.KEY_FILE.stat().st_mode & 0o077, 0)
+        saved = https_server.CERT_FILE.read_bytes()
+        https_server.make_certificate()
+        self.assertEqual(https_server.CERT_FILE.read_bytes(), saved)  # 沿用同一張憑證
+        with socket.create_connection(("127.0.0.1", server.port)):  # 連上卻不完成交握
+            request = urllib.request.Request(f"https://127.0.0.1:{server.port}/api/stop", method="POST")
+            with urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open(
+                    request, timeout=5) as r:
+                self.assertEqual(r.status, 200)
+        self.assertFalse(self.c.status()["auto"])
+
+    def test_failure_does_not_break_the_page(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError("openssl")), \
+                self.assertLogs("https_server", "WARNING"):
+            self.assertIsNone(https_server.start(self.app, "127.0.0.1", 0))
+        with socket.create_server(("127.0.0.1", 0)) as used, self.assertLogs("https_server", "WARNING"):
+            self.assertIsNone(https_server.start(self.app, "127.0.0.1", used.getsockname()[1]))
+        self.assertIn("HTTPS_PORT = null", self.app.test_client().get("/").get_data(as_text=True))
 
 
 class WikiTest(unittest.TestCase):

@@ -332,7 +332,7 @@ async function refresh() {
     if (!r.ok) throw new Error();
     const news = [];
     (await r.json()).forEach((s, i) => {
-      if (states[i]) news.push(...changes(states[i], s));
+      news.push(...changes(states[i], s, i));
       render(pots[i], states[i] = s);
     });
     if ($("records").open) showRecords();  // 開著時繼續更新
@@ -452,9 +452,16 @@ function soundNote(text) {
 }
 
 // 比較前後兩次狀態，回傳剛發生、需要唸出來的事；warning 是不能漏掉的異常
-function changes(old, s) {
+const wetSaid = [];  // 這一盆的「太濕」已經唸過；明顯變乾後才會再唸，避免在上限附近一直重複
+
+function changes(old, s, i) {
   const lines = [], say = (text, warning = false) =>
     lines.push({text: (pots.length > 1 ? s.name + "，" : "") + text, warning});
+  if (!s.calibrated && !s.calibration && (!old || old.calibrated)) say("注意，感測器還沒有校正，自動澆水停用。請按校正感測器。", true);
+  if (!old) return lines;  // 剛打開網頁，沒有前一次可以比較
+  if (s.too_wet && !old.too_wet && !wetSaid[i]) say(`注意，土壤太濕，濕度已達 ${s.wet_limit}% 上限，暫時不能澆水。`, true);
+  if (s.too_wet) wetSaid[i] = true;
+  else if (s.moisture !== null && s.moisture < s.wet_limit - 5) wetSaid[i] = false;
   if (s.auto_pumping && !old.auto_pumping) say("土壤太乾，開始自動澆水。");
   if (s.locked && !old.locked) say("注意，已經連續自動澆水 {{ max_tries }} 次，土壤還是太乾，所以先鎖定自動澆水。請檢查水箱、水管和感測器。", true);
   if (s.fault && !old.fault) say(`注意，${s.error}。`, true);
@@ -543,14 +550,17 @@ async function live() {
   cameraMode(false);
   $("shutter").disabled = true;
   $("cameraStatus").textContent = "正在開啟攝影機…";
+  let said = "";  // 同一個問題只唸一次，恢復後再發生才會再唸
   while (run === cam.run) {
-    let blob = null, error = "無法連線到澆水系統，重新連線中…";
+    let blob = null, problem = "", error = "無法連線到澆水系統，重新連線中…";
     try {
       const r = await fetch("/api/camera/frame", {signal: AbortSignal.timeout(12000)});
       if (r.ok) blob = await r.blob();
-      else error = (await r.json()).message;
+      else error = problem = (await r.json()).message;
     } catch {}
     if (run !== cam.run) return;
+    if (problem && problem !== said) speak(`注意，${problem}。`, true);  // 連不上系統時，refresh() 會提醒
+    said = problem;
     showFrame(blob);
     $("shutter").disabled = !blob;
     $("cameraStatus").textContent = blob ? "" : error;
@@ -732,7 +742,7 @@ $("startIdentify").onclick = async () => {
   if (!data.ok) showIdentify(data.message);
   else if (!data.found) showIdentify("照片中找不到可以辨識的植物。請換一張葉子清楚的照片，或手動輸入名稱。");
   else showIdentify("請和你的植物核對，是這一種嗎？", data);
-  speak(data.ok && data.found ? `看起來是${data.name}，請核對是不是這一種。` : $("identifyText").textContent);
+  speak(data.ok && data.found ? `看起來是${data.name}，${data.confidence === "low" ? "但 AI 沒有把握，請仔細核對。" : "請核對是不是這一種。"}` : $("identifyText").textContent);
 };
 
 async function acceptPlant(plant) {
@@ -902,7 +912,9 @@ async function fetchCare(intro = "") {
   if (run !== advice.run) return;  // 等待時已關閉視窗
   if (data.ok) cares[i] = data.care;
   showCare(data.ok ? null : data.message + (states[i]?.waiting ? "。沒有建議也可以先完成設定。" : ""));
-  speak(data.ok ? "照料建議準備好了，請看畫面。" : $("careText").textContent);  // 只提醒，不唸內容
+  const limits = data.care?.limits;
+  speak(data.ok ? "照料建議準備好了，" + (!limits ? "但 AI 沒有給出可用的濕度數字，請改用固定的設定。"
+    : limits.offline ? "但這次連不上維基百科，濕度數字是 AI 依一般知識推估的。" : "請看畫面。") : $("careText").textContent);  // 只提醒，不唸內容
 }
 
 function openCare(i, intro = "") {

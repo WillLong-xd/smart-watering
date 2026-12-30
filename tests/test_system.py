@@ -279,9 +279,14 @@ class FirstUseTest(unittest.TestCase):
         self.assertEqual(self.web.post("/api/pots/1/plant", json={"name": " "}).status_code, 400)
         self.assertEqual(self.runs(), 0)
 
-    def test_plant_name_or_skip_also_starts_and_is_remembered(self):
-        for path, body in (("plant", {"name": "虎尾蘭"}), ("auto", {"enabled": True})):
+    def test_finish_or_skip_starts_and_is_remembered(self):
+        for path, body in (("finish", {}), ("auto", {"enabled": True})):
             with self.subTest(path=path):
+                if path == "finish":
+                    self.assertEqual(self.web.post("/api/pots/1/finish", json={}).status_code, 409)
+                    self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
+                    self.assertEqual(self.runs(), 0)  # 確認名稱後還要看建議
+                    self.start()
                 self.assertEqual(self.runs(), 0)
                 self.assertEqual(self.web.post(f"/api/pots/1/{path}", json=body).status_code, 200)
                 self.assertEqual(self.runs(), 1)
@@ -289,6 +294,20 @@ class FirstUseTest(unittest.TestCase):
                 self.assertEqual(self.runs(), 1)
             plant_id.PLANT_FILE.unlink(missing_ok=True)
             self.start()
+
+    def test_changing_plant_after_setup_keeps_watering(self):
+        self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
+        self.web.post("/api/pots/1/finish", json={})
+        self.web.post("/api/pots/1/plant", json={"name": "黃金葛"})
+        self.start()
+        self.assertEqual(self.runs(), 1)
+
+    def test_plant_saved_by_older_version_counts_as_done(self):
+        plant_id.PLANT_FILE.write_text('{"CH0": {"name": "黃金葛", "scientific_name": ""}}',
+                                       encoding="utf-8")
+        self.start()
+        self.assertEqual(self.runs(), 1)
+        self.assertEqual(self.web.get("/").status_code, 200)
 
     def test_emergency_stop_still_wins_after_setup(self):
         self.c.emergency_stop()
@@ -646,6 +665,44 @@ class IdentifyTest(unittest.TestCase):
                 self.web.post("/api/pots/1/identify", json={})
                 self.assertEqual(urlopen.call_count, 1)
 
+    CARE = {field: f"{field} 建議" for field in plant_id.CARE_FIELDS}
+
+    def care(self, reply):
+        with patch("urllib.request.urlopen", side_effect=reply if callable(reply) else [
+                io.BytesIO(json.dumps(reply).encode())]) as urlopen:
+            r = self.web.post("/api/pots/1/care", json={})
+        return r.status_code, r.get_json(), urlopen.call_args
+
+    def test_care_advice_is_saved_until_plant_changes(self):
+        self.set_up_photo_and_key()
+        self.assertEqual(self.web.post("/api/pots/1/care", json={}).status_code, 409)
+        self.web.post("/api/pots/1/plant", json={"name": "黃金葛"})
+        code, data, call = self.care(self.gemini({"known": True, **self.CARE}))
+        self.assertEqual((code, data["care"]), (200, self.CARE))
+        parts = json.loads(call.args[0].data)["contents"][0]["parts"]
+        self.assertEqual(len(parts), 1)  # 只傳名稱，不傳照片
+        self.assertIn("黃金葛", parts[0]["text"])
+        self.assertEqual(plant_id.load_plant(0)["care"], self.CARE)
+        self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
+        self.assertNotIn("care", plant_id.load_plant(0))
+
+    def test_care_failures(self):
+        self.set_up_photo_and_key()
+        self.web.post("/api/pots/1/plant", json={"name": "桌子"})
+        for answer, expected in (({"known": False, **self.CARE}, "不認識"),
+                                 ({"known": True, **self.CARE, "watering": " "}, "不認識")):
+            code, data, _ = self.care(self.gemini(answer))
+            self.assertEqual(code, 503)
+            self.assertIn(expected, data["message"])
+        with self.assertLogs("plant_id", "WARNING"):
+            self.assertIn("沒有得到", self.care({})[1]["message"])
+
+        def change_plant(*args, **kwargs):  # 等待回答時，另一支手機換了植物
+            plant_id.save_plant(0, "虎尾蘭")
+            return io.BytesIO(json.dumps(self.gemini({"known": True, **self.CARE})).encode())
+        self.assertEqual(self.care(change_plant)[0], 409)
+        self.assertNotIn("care", plant_id.load_plant(0))
+
     def test_no_plant_in_photo(self):
         self.set_up_photo_and_key()
         empty = {"found": False, "name": "", "scientific_name": "", "confidence": "low"}
@@ -659,7 +716,7 @@ class IdentifyTest(unittest.TestCase):
                          [400] * 5)
         self.assertEqual(post({"name": "黃金葛"}, number=2), 404)
         self.assertEqual(plant_id.load_plants(),
-                         {"CH0": {"name": "<b>黃金葛", "scientific_name": "E. aureum"}})
+                         {"CH0": {"name": "<b>黃金葛", "scientific_name": "E. aureum", "done": True}})
         self.assertIn("&lt;b&gt;黃金葛", self.web.get("/").get_data(as_text=True))
 
     def test_bad_exclude(self):

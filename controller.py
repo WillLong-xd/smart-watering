@@ -86,7 +86,7 @@ class WateringController:
         return True, "自動澆水已" + ("開啟" if enabled else "關閉")
 
     def finish_setup(self):
-        """使用者確認植物名稱後呼叫；自動澆水若是開啟的，從此刻才開始運作。"""
+        """使用者按下「完成設定」後呼叫；自動澆水若是開啟的，從此刻才開始運作。"""
         with self._lock:
             if self._waiting:
                 self._waiting = False

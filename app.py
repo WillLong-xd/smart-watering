@@ -20,6 +20,10 @@ from controller import WateringController
 from hardware import Pump, SimulatedSoil, SoilSensor, load_calibration, save_calibration
 
 
+def pot_name(pot):
+    return plant_id.display_name(pot["channel"], pot["name"])
+
+
 def create_app(controllers, simulate=False, camera=None, identifier=None):
     camera = camera or cam.Camera()
     identifier = identifier or plant_id.GeminiIdentifier()
@@ -43,12 +47,14 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     @app.get("/")
     def index():
         species = plant_id.load_plants()
-        plants = [{"name": p["name"], "has_photo": cam.photo_path(p["channel"]).exists(),
+        plants = [{"name": pot_name(p), "nickname": plant_id.load_nickname(p["channel"]),
+                   "has_photo": cam.photo_path(p["channel"]).exists(),
                    "species": species.get(f"CH{p['channel']}")} for p in config.POTS]
         return render_template("index.html", simulate=simulate, plants=plants,
                                has_camera=camera.available(),
                                can_identify=identifier.available(),
                                max_name=plant_id.MAX_NAME,
+                               species=[p["species"] for p in plants],
                                cares=[(p["species"] or {}).get("care") for p in plants])
 
     @app.get("/api/status")
@@ -160,7 +166,25 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
                                 done=not controller.status()["waiting"])
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存植物名稱：{exc}"), 500
+        controller.rename(pot_name(config.POTS[number - 1]))
         return jsonify(ok=True, message=f"已設定為{name}", name=name, scientific_name=scientific)
+
+    @app.post("/api/pots/<int:number>/name")
+    def rename(number):
+        """修改卡片上顯示的名稱；空白代表改回植物名稱。不影響植物種類與照料建議。"""
+        controller = pot(number)
+        data = request.get_json(silent=True)
+        nickname = data.get("name") if isinstance(data, dict) else None
+        nickname = " ".join(nickname.split()) if isinstance(nickname, str) else None
+        if nickname is None or len(nickname) > plant_id.MAX_NAME:
+            return jsonify(ok=False, message=f"名稱最多 {plant_id.MAX_NAME} 個字"), 400
+        try:
+            plant_id.save_nickname(config.POTS[number - 1]["channel"], nickname)
+        except OSError as exc:
+            return jsonify(ok=False, message=f"無法儲存名稱：{exc}"), 500
+        name = pot_name(config.POTS[number - 1])
+        controller.rename(name)
+        return jsonify(ok=True, message=f"名稱已改為{name}", nickname=nickname)
 
     @app.post("/api/pots/<int:number>/care")
     def care(number):
@@ -211,13 +235,13 @@ def build_controllers(simulate):
         config.SOAK_SECONDS = 10
         rates = config.SIM_DRY_RATES
         soils = [SimulatedSoil(rates[i % len(rates)]) for i in range(len(config.POTS))]
-        return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=p["name"],
+        return [WateringController(soil, Pump(output=soil), (soil.DRY, soil.WET), name=pot_name(p),
                                    **setup_options(p["channel"]))
                 for p, soil in zip(config.POTS, soils)]
     # 先建立所有水泵物件，確保一開始全部都是關閉狀態
     pumps = [Pump(p["pump_pin"]) for p in config.POTS]
     return [WateringController(SoilSensor(p["channel"]), pump,
-                               load_calibration(p["channel"]), name=p["name"],
+                               load_calibration(p["channel"]), name=pot_name(p),
                                save=functools.partial(save_calibration, p["channel"]),
                                **setup_options(p["channel"]))
             for p, pump in zip(config.POTS, pumps)]

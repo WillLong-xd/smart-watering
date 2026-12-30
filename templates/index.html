@@ -53,6 +53,7 @@
     .multi .value { font-size: 2.1rem; }
     .multi .row { flex-direction: column; align-items: stretch; gap: 4px; }
     .multi .auto { width: 100%; }
+    .multi .title { flex-wrap: wrap; }
     .multi .pot li time { display: block; }
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
@@ -60,12 +61,15 @@
   #careList { margin: 0 0 12px; }
   #careList dt { font-weight: 600; }
   #careList dd { margin: 0 0 10px; }
+  .title { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .title h2 { margin: 0; overflow-wrap: anywhere; }
+  .rename { width: auto; flex: none; min-height: 44px; padding: 0 12px; font-size: .875rem; }
   .species { margin: -6px 0 8px; }
   .species i { color: #59665c; }
   #identifyResult { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; }
   #resultName { display: block; font-size: 1.25rem; }
   #manual { border-top: 1px solid #d9e0d5; margin: 14px 0 8px; padding-top: 12px; }
-  #manual input { width: 100%; min-height: 48px; margin: 6px 0 8px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
+  #manual input, #renameForm input { width: 100%; min-height: 48px; margin: 6px 0 8px; padding: 0 12px; border: 1px solid #8b988e; border-radius: 8px; font: inherit; }
   dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border: 0; border-radius: 12px; padding: 16px; color: inherit; }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
   dialog p { margin: 0 0 12px; }
@@ -94,8 +98,8 @@
   <p class="muted message" role="status"></p>
   <section class="pot">
     <img class="photo" alt="{{ plant.name }}的照片"{% if plant.has_photo %} src="/api/pots/{{ loop.index }}/photo"{% else %} hidden{% endif %}>
-    <h2>{{ plant.name }}</h2>
-    <p class="species"{% if not plant.species %} hidden{% endif %}><span>{{ plant.species.name if plant.species }}</span> <i>{{ plant.species.scientific_name if plant.species }}</i></p>
+    <div class="title"><h2>{{ plant.name }}</h2><button class="rename plain">修改名稱</button></div>
+    <p class="species"{% if not plant.species %} hidden{% endif %}><span>{{ plant.species.name if plant.species and plant.species.name != plant.name }}</span> <i>{{ plant.species.scientific_name if plant.species }}</i></p>
     <p class="alert note" role="alert" hidden></p>
     <div class="value">--</div>
     <div class="bar"><div class="fill"></div><div class="mark"></div><div class="mark limit"></div></div>
@@ -150,6 +154,18 @@
   <button id="closeIdentify" class="plain">關閉</button>
 </dialog>
 
+<dialog id="rename" aria-labelledby="renameTitle">
+  <h2 id="renameTitle">修改名稱</h2>
+  <form id="renameForm">
+    <label for="newName">只改網頁上顯示的名稱，不影響植物種類和照料建議。</label>
+    <input id="newName" maxlength="{{ max_name }}" autocomplete="off" required>
+    <p id="renameError" class="calError" role="alert" hidden></p>
+    <button class="primary">儲存</button>
+    <button id="resetName" type="button" class="plain">改回植物名稱</button>
+    <button id="closeRename" type="button" class="plain">取消</button>
+  </form>
+</dialog>
+
 <dialog id="care" aria-labelledby="careTitle">
   <h2 id="careTitle"></h2>
   <p id="careText" role="status"></p>
@@ -163,6 +179,9 @@ const $ = id => document.getElementById(id);
 const pots = [...document.querySelectorAll(".pot")];
 const messages = [...document.querySelectorAll(".message")];
 const states = [];
+const names = {{ plants|map(attribute="name")|list|tojson }};
+const nicknames = {{ plants|map(attribute="nickname")|list|tojson }};
+const plants = {{ species|tojson }};  // 辨識到的植物；還沒辨識時是 null
 
 function setAlert(el, text) {
   if (el.textContent !== text) el.textContent = text;
@@ -195,8 +214,20 @@ function renderCalibration(q, s) {
   q("calCancel").disabled = false;
 }
 
+// 標題已經是植物名稱時，下面只補學名，避免重複
+function renderName(i, name) {
+  const q = selector => pots[i].querySelector(selector), plant = plants[i];
+  names[i] = name;
+  q("h2").textContent = name;
+  q(".photo").alt = `${name}的照片`;
+  q(".species span").textContent = plant && plant.name !== name ? plant.name : "";
+  q(".species i").textContent = plant?.scientific_name ?? "";
+  q(".species").hidden = !q(".species").textContent.trim();
+}
+
 function render(pot, s) {
   const q = name => pot.querySelector("." + name);
+  renderName(pots.indexOf(pot), s.name);
   const known = s.moisture !== null;
   q("value").textContent = known ? s.moisture + "%" : "--";
   q("fill").style.width = (known ? s.moisture : 0) + "%";
@@ -217,7 +248,7 @@ function render(pot, s) {
   const alerts = [];
   if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
   if (s.waiting && s.auto && !s.calibration) {
-    const next = !q("species").hidden ? "「照料建議」，看完後按「完成設定」" : `「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」繼續設定`;
+    const next = plants[pots.indexOf(pot)] ? "「照料建議」，看完後按「完成設定」" : `「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」繼續設定`;
     alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按${next}；不想設定可按「略過設定」。`);
   }
   if (s.error) alerts.push(s.error);
@@ -287,7 +318,6 @@ pots.forEach((pot, i) => {
 // ---- 攝影機視窗 ----
 // 不斷抓取最新的一張畫面；按下拍照就停在眼前這張，確認後才儲存。
 const SKIP_KEY = "cameraSkipped";  // 這支手機按過「稍後再拍」，就不再自動跳出
-const names = {{ plants|map(attribute="name")|list|tojson }};
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const cam = {pot: 0, blob: null, url: null, run: 0};
 
@@ -436,16 +466,14 @@ async function acceptPlant(plant) {
   identifyBusy(true);
   const data = await post(`/api/pots/${ident.pot + 1}/plant`, plant);
   if (data.ok) {
-    pot.querySelector(".species span").textContent = data.name;
-    pot.querySelector(".species i").textContent = data.scientific_name;
-    pot.querySelector(".species").hidden = false;
+    plants[pots.indexOf(pot)] = {name: data.name, scientific_name: data.scientific_name};
     pot.querySelector(".identify").textContent = "重新辨識植物";
     pot.querySelector(".showCare").hidden = false;
     cares[pots.indexOf(pot)] = null;  // 換了植物，舊的建議不適用
     showMessage(messages[pots.indexOf(pot)], data.message);
   }
   if (run !== ident.run) return;
-  if (data.ok) { $("identify").close(); openCare(ident.pot); }
+  if (data.ok) { $("identify").close(); refresh(); openCare(ident.pot); }
   else showIdentify(data.message, result);
 }
 
@@ -459,6 +487,41 @@ $("reshoot").onclick = () => { $("identify").close(); openCamera(ident.pot); };
 $("closeIdentify").onclick = () => $("identify").close();
 $("identify").addEventListener("close", () => ident.run++);
 pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => openIdentify(i));
+
+// ---- 修改名稱視窗 ----
+let renamePot = 0;
+
+function openRename(i) {
+  renamePot = i;
+  $("newName").value = names[i];
+  setAlert($("renameError"), "");
+  $("resetName").hidden = !nicknames[i];
+  $("resetName").textContent = plants[i] ? `改回植物名稱（${plants[i].name}）` : "改回預設名稱";
+  $("rename").showModal();
+  $("newName").select();
+}
+
+async function rename(name) {
+  const i = renamePot, data = await post(`/api/pots/${i + 1}/name`, {name});
+  if (data.ok) {
+    nicknames[i] = data.nickname;
+    showMessage(messages[i], data.message);
+    refresh();
+  }
+  if (i !== renamePot || !$("rename").open) return;
+  if (data.ok) $("rename").close();
+  else setAlert($("renameError"), data.message);
+}
+
+$("renameForm").onsubmit = event => {
+  event.preventDefault();
+  // 沒有改動時不必另存成自訂名稱，之後重新辨識才會跟著更新
+  if ($("newName").value.trim() === names[renamePot]) $("rename").close();
+  else rename($("newName").value);
+};
+$("resetName").onclick = () => rename("");
+$("closeRename").onclick = () => $("rename").close();
+pots.forEach((pot, i) => pot.querySelector(".rename").onclick = () => openRename(i));
 
 // ---- 照料建議視窗 ----
 const cares = {{ cares|tojson }};
@@ -498,7 +561,7 @@ async function fetchCare() {
 
 function openCare(i) {
   advice.pot = i;
-  $("careTitle").textContent = `${pots[i].querySelector(".species span").textContent}的照料建議`;
+  $("careTitle").textContent = `${plants[i].name}的照料建議`;
   $("care").showModal();
   if (cares[i]) showCare();
   else if (canIdentify) fetchCare();

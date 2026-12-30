@@ -87,6 +87,7 @@ def load_plants():
     """回傳 {"CH0": {name, scientific_name, done, care}}；檔案損壞時當作沒有資料。
 
     done 是使用者是否按過「完成設定」；care 是照料建議，還沒取得時沒有這一項。
+    另有 "nicknames": {"CH0": 自訂名稱}，和植物種類分開存，重新辨識後仍會保留。
     """
     try:
         data = json.loads(PLANT_FILE.read_text(encoding="utf-8"))
@@ -122,6 +123,24 @@ def update_plant(channel, name, **changes):
             return False
         _write_plant(channel, {**plant, **changes})
         return True
+
+
+def load_nickname(channel):
+    return load_plants().get("nicknames", {}).get(f"CH{channel}", "")
+
+
+def save_nickname(channel, nickname):
+    """空字串代表取消自訂名稱。"""
+    with _plants_lock:
+        plants = load_plants()
+        plants["nicknames"] = {**plants.get("nicknames", {}), f"CH{channel}": nickname}
+        write_private(PLANT_FILE, json.dumps(plants, ensure_ascii=False, indent=2))
+
+
+def display_name(channel, default):
+    """卡片標題：自訂名稱優先，其次是辨識到的植物，都沒有才用 config.py 的名稱。"""
+    plant = load_plant(channel)
+    return load_nickname(channel) or (plant["name"] if plant else default)
 
 
 def setup_done(channel):

@@ -48,7 +48,7 @@ class WateringController:
         self._good_reads = config.RECOVERY_READS  # 開機後第一次正常讀值即可使用
         self._next_read = 0
         self._last_watered = None
-        self._events = deque(maxlen=10)
+        self._events = deque(maxlen=config.MAX_EVENTS)
 
     # ---------- 給網頁呼叫的方法 ----------
 
@@ -82,23 +82,37 @@ class WateringController:
                     log.exception("無法記住略過設定")
                     return False, f"無法儲存設定：{exc}"
                 self._waiting = False
-            self._auto = enabled
+                self._add_event("略過植物設定")
+            if self._locked:
+                self._add_event("解除自動澆水鎖定")
+            self._change_auto(enabled)
             self._locked = False
             self._auto_tries = 0
-            self._add_event("開啟自動澆水" if enabled else "關閉自動澆水")
         return True, "自動澆水已" + ("開啟" if enabled else "關閉")
+
+    def _change_auto(self, enabled):
+        """設定和原本不同時才記錄。"""
+        if enabled != self._auto:
+            self._auto = enabled
+            self._add_event("自動澆水由「關閉」改為「開啟」" if enabled else "自動澆水由「開啟」改為「關閉」")
 
     def rename(self, name):
         with self._lock:
             self._name = name
 
+    def record(self, text):
+        """把網頁上的設定變更記到最近紀錄。"""
+        with self._lock:
+            self._add_event(text)
+
     def set_limits(self, limits):
         """更換濕度下限與上限，立即生效。"""
         with self._lock:
             if tuple(limits) != self._limits:
-                self._limits = tuple(limits)
+                old, self._limits = self._limits, tuple(limits)
                 self._auto_tries = 0
-                self._add_event(f"澆水設定改為低於 {limits[0]}% 澆水、{limits[1]}% 停止")
+                self._add_event(f"澆水設定由「低於 {old[0]}% 澆水、{old[1]}% 停止」"
+                                f"改為「低於 {limits[0]}% 澆水、{limits[1]}% 停止」")
 
     def finish_setup(self):
         """使用者按下「完成設定」後呼叫；自動澆水若是開啟的，從此刻才開始運作。"""
@@ -111,11 +125,11 @@ class WateringController:
         """立即停止水泵，並關閉自動澆水。"""
         with self._lock:
             self._manual_pending = False
-            self._auto = False
             if self._cal:
                 self._cal["enable_auto"] = False
             self._pump.stop()
             self._add_event("緊急停止")
+            self._change_auto(False)
         return True, "水泵已停止，自動澆水已關閉"
 
     # 校正流程：開始 → 量乾土 → 量濕土（成功就儲存）→ 感測器插回植物後按完成。
@@ -150,7 +164,7 @@ class WateringController:
             if not self._cal or self._cal["step"] != "done":
                 return False, "校正尚未完成"
             if self._cal["enable_auto"]:
-                self._auto = True
+                self._change_auto(True)
             self._end_calibration()
             if self._auto and self._waiting:
                 return True, "校正完成，植物設定完成後就會開始自動澆水"
@@ -216,6 +230,8 @@ class WateringController:
             except Exception:  # 任何意外都不能讓控制迴圈停掉
                 log.exception("控制迴圈發生錯誤")
                 with self._lock:
+                    if self._good_reads == config.RECOVERY_READS:
+                        self._add_event("控制程式發生錯誤，請查看終端機訊息", error=True)
                     self._error = "控制程式發生錯誤，請查看終端機訊息"
                     self._good_reads = 0
             self._wake.wait(0.5)
@@ -247,8 +263,8 @@ class WateringController:
             raw = self._sensor.read_raw()
         except (SensorError, OSError) as exc:
             with self._lock:
-                if self._good_reads:
-                    self._add_event(f"感測器異常：{exc}")
+                if self._good_reads == config.RECOVERY_READS:  # 還沒恢復穩定前又異常，算同一次
+                    self._add_event(f"感測器異常：{exc}", error=True)
                 self._raw = self._moisture = None
                 self._error = f"感測器異常：{exc}"
                 self._good_reads = 0
@@ -276,6 +292,7 @@ class WateringController:
                 return  # 讀取期間使用者取消了校正
             if error:
                 cal.update(measuring=False, values=[], error=error)
+                self._add_event(f"校正{error}", error=True)
                 return
             self._raw = raw
             cal["values"].append(raw)
@@ -293,6 +310,7 @@ class WateringController:
         if dry - wet < config.CALIBRATION_MIN_DIFF:
             cal["error"] = (f"乾土（{dry:g}）應該明顯大於濕土（{wet:g}）。"
                             "請確認感測器在濕土中再量一次，或取消後重新開始。")
+            self._add_event(f"校正失敗：乾土 {dry:g}、濕土 {wet:g} 差距太小", error=True)
             return
         try:
             if self._save:
@@ -300,10 +318,17 @@ class WateringController:
         except (OSError, ValueError) as exc:
             log.exception("無法儲存校正值")
             cal["error"] = f"無法儲存校正值：{exc}"
+            self._add_event(cal["error"], error=True)
             return
-        self._calibration = (dry, wet)
+        old, self._calibration = self._calibration, (dry, wet)
         cal["step"] = "done"
-        self._add_event(f"校正成功：乾 {dry:g}、濕 {wet:g}")
+        new = f"乾 {dry:g}、濕 {wet:g}"
+        if old is None:
+            self._add_event(f"校正成功，設定為「{new}」")
+        elif tuple(old) == (dry, wet):
+            self._add_event("校正成功，數值和原本相同")
+        else:
+            self._add_event(f"校正成功，由「乾 {old[0]:g}、濕 {old[1]:g}」改為「{new}」")
 
     def _end_calibration(self):
         """離開校正模式；清掉舊濕度並立刻重新量測。"""
@@ -330,7 +355,7 @@ class WateringController:
             if self._auto_tries >= config.MAX_AUTO_TRIES:
                 # 可能是水箱沒水、水管脫落，或感測器離開土壤
                 self._locked = True
-                self._add_event(f"連續澆水 {self._auto_tries} 次仍過乾，已鎖定自動澆水")
+                self._add_event(f"連續澆水 {self._auto_tries} 次仍過乾，已鎖定自動澆水", error=True)
                 return False
             return True
 
@@ -364,6 +389,7 @@ class WateringController:
             return 0
         return max(0, round(duration - (self._clock() - self._last_watered)))
 
-    def _add_event(self, text):
+    def _add_event(self, text, error=False):
+        """error 代表異常，網頁會用紅色字顯示。"""
         log.info("[%s] %s", self._name, text)
-        self._events.appendleft({"time": datetime.now().strftime("%H:%M:%S"), "text": text})
+        self._events.appendleft({"time": datetime.now().strftime("%H:%M:%S"), "text": text, "error": error})

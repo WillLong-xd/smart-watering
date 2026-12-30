@@ -45,6 +45,10 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         ok = any(ok for ok, _ in results)
         return jsonify(ok=ok, messages=[text for _, text in results]), 200 if ok else 409
 
+    def species_text(plant):
+        scientific = plant["scientific_name"]
+        return plant["name"] + (f"（{scientific}）" if scientific else "")
+
     @app.get("/")
     def index():
         species = plant_id.load_plants()
@@ -160,16 +164,20 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     @app.post("/api/pots/<int:number>/photo")
     def save_photo(number):
         """儲存使用者在網頁上看到並選定的那一張。"""
-        pot(number)
+        controller = pot(number)
         if not request.content_length or request.content_length > config.MAX_PHOTO_BYTES:
             return jsonify(ok=False, message="照片是空的或太大"), 400
         data = request.get_data()
         if not cam.is_jpeg(data):
             return jsonify(ok=False, message="照片必須是 JPEG 格式"), 400
+        path = cam.photo_path(config.POTS[number - 1]["channel"])
         try:
+            old = path.read_bytes() if path.exists() else None
             cam.save_photo(config.POTS[number - 1]["channel"], data)
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存照片：{exc}"), 500
+        if data != old:
+            controller.record("更換植物照片" if old else "新增植物照片")
         return jsonify(ok=True, message="照片已儲存")
 
     @app.post("/api/pots/<int:number>/identify")
@@ -201,12 +209,18 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         name, scientific = " ".join(name.split()), " ".join(scientific.split())
         if not 1 <= len(name) <= plant_id.MAX_NAME or len(scientific) > 80:
             return jsonify(ok=False, message=f"植物名稱必須是 1 到 {plant_id.MAX_NAME} 個字"), 400
+        old = plant_id.load_plant(config.POTS[number - 1]["channel"])
+        new = {"name": name, "scientific_name": scientific}
         try:
             # 已經設定完成過的，換植物時不必再等一次
             plant_id.save_plant(config.POTS[number - 1]["channel"], name, scientific,
                                 done=not controller.status()["waiting"])
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存植物名稱：{exc}"), 500
+        if not old:
+            controller.record(f"植物種類設定為「{species_text(new)}」")
+        elif species_text(old) != species_text(new):
+            controller.record(f"植物種類由「{species_text(old)}」改為「{species_text(new)}」")
         controller.rename(pot_name(config.POTS[number - 1]))
         controller.set_limits(config.MOISTURE_PROFILES["normal"])  # 換了植物，等使用者確認新的澆水設定
         return jsonify(ok=True, message=f"已設定為{name}", name=name, scientific_name=scientific)
@@ -224,7 +238,9 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
             plant_id.save_nickname(config.POTS[number - 1]["channel"], nickname)
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存名稱：{exc}"), 500
-        name = pot_name(config.POTS[number - 1])
+        old, name = controller.status()["name"], pot_name(config.POTS[number - 1])
+        if name != old:
+            controller.record(f"名稱由「{old}」改為「{name}」")
         controller.rename(name)
         return jsonify(ok=True, message=f"名稱已改為{name}", nickname=nickname)
 

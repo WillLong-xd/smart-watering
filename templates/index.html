@@ -39,7 +39,9 @@
   .col .pot { flex: 1; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 4px 0; }
-  #recordList { margin-bottom: 12px; }
+  #recordList { margin-bottom: 12px; max-height: 60dvh; overflow-y: auto; }
+  #recordList .error, #recordList .error time { color: #a5331b; }
+  #recordList .error { font-weight: 600; }
   li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
   .note { border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; }
   .pots { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
@@ -785,6 +787,7 @@ function showRecords() {
   $("recordList").replaceChildren(...(events.length ? events : [{time: "", text: "尚無紀錄"}]).map(e => {
     const li = document.createElement("li"), t = document.createElement("time");
     t.textContent = e.time;
+    li.classList.toggle("error", !!e.error);
     li.append(t, e.text);
     return li;
   }));

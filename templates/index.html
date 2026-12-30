@@ -56,7 +56,10 @@
     .multi .pot li time { display: block; }
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
-  .shoot, .identify { margin-top: 8px; }
+  .shoot, .identify, .showCare { margin-top: 8px; }
+  #careList { margin: 0 0 12px; }
+  #careList dt { font-weight: 600; }
+  #careList dd { margin: 0 0 10px; }
   .species { margin: -6px 0 8px; }
   .species i { color: #59665c; }
   #identifyResult { background: #eef4fb; border: 1px solid #7fa6d6; border-radius: 8px; padding: 12px; }
@@ -103,6 +106,7 @@
     <button class="calibrate plain" disabled>校正感測器</button>
     <button class="shoot plain">{{ "重拍植物照片" if plant.has_photo else "拍攝植物照片" }}</button>
     <button class="identify plain">{{ "重新辨識植物" if plant.species else "辨識植物" }}</button>
+    <button class="showCare plain"{% if not plant.species %} hidden{% endif %}>照料建議</button>
     <div class="cal" hidden>
       <strong class="calTitle"></strong>
       <p class="calText"></p>
@@ -144,6 +148,15 @@
     <button class="plain">使用這個名稱</button>
   </form>
   <button id="closeIdentify" class="plain">關閉</button>
+</dialog>
+
+<dialog id="care" aria-labelledby="careTitle">
+  <h2 id="careTitle"></h2>
+  <p id="careText" role="status"></p>
+  <dl id="careList" hidden></dl>
+  <button id="finishSetup" class="primary">完成設定，開始自動澆水</button>
+  <button id="fetchCare" class="plain">重新取得建議</button>
+  <button id="closeCare" class="plain"></button>
 </dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -203,7 +216,10 @@ function render(pot, s) {
 
   const alerts = [];
   if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
-  if (s.waiting && s.auto && !s.calibration) alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」，確認植物名稱後就會開始；不想設定可按「略過設定」。`);
+  if (s.waiting && s.auto && !s.calibration) {
+    const next = !q("species").hidden ? "「照料建議」，看完後按「完成設定」" : `「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」繼續設定`;
+    alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按${next}；不想設定可按「略過設定」。`);
+  }
   if (s.error) alerts.push(s.error);
   if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
   setAlert(q("note"), alerts.join(" "));
@@ -424,10 +440,12 @@ async function acceptPlant(plant) {
     pot.querySelector(".species i").textContent = data.scientific_name;
     pot.querySelector(".species").hidden = false;
     pot.querySelector(".identify").textContent = "重新辨識植物";
+    pot.querySelector(".showCare").hidden = false;
+    cares[pots.indexOf(pot)] = null;  // 換了植物，舊的建議不適用
     showMessage(messages[pots.indexOf(pot)], data.message);
   }
   if (run !== ident.run) return;
-  if (data.ok) { $("identify").close(); refresh(); }
+  if (data.ok) { $("identify").close(); openCare(ident.pot); }
   else showIdentify(data.message, result);
 }
 
@@ -441,6 +459,66 @@ $("reshoot").onclick = () => { $("identify").close(); openCamera(ident.pot); };
 $("closeIdentify").onclick = () => $("identify").close();
 $("identify").addEventListener("close", () => ident.run++);
 pots.forEach((pot, i) => pot.querySelector(".identify").onclick = () => openIdentify(i));
+
+// ---- 照料建議視窗 ----
+const cares = {{ cares|tojson }};
+const CARE_LABELS = {environment: "生長環境", placement: "建議擺放位置", watering: "澆水間隔", care: "日常照料", caution: "注意事項"};
+const advice = {pot: 0, run: 0};
+
+function showCare(text) {
+  const data = cares[advice.pot], waiting = states[advice.pot]?.waiting;
+  $("careText").textContent = text ?? "以下由 AI 提供，僅供參考。自動澆水仍依土壤濕度判斷，不會照這裡的天數澆水。";
+  $("careList").hidden = !data;
+  $("careList").replaceChildren(...Object.entries(data ? CARE_LABELS : {}).flatMap(([key, label]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = data[key];
+    return [dt, dd];
+  }));
+  $("finishSetup").hidden = !waiting;
+  $("fetchCare").hidden = !canIdentify;
+  $("fetchCare").textContent = data ? "重新取得建議" : "再試一次";
+  $("closeCare").textContent = waiting ? "稍後再完成" : "關閉";
+  careBusy(false);
+}
+
+function careBusy(busy) {
+  $("finishSetup").disabled = $("fetchCare").disabled = busy;
+}
+
+async function fetchCare() {
+  const run = ++advice.run, i = advice.pot;
+  showCare("正在整理照料建議，大約需要幾秒到一分鐘…");
+  careBusy(true);
+  const data = await post(`/api/pots/${i + 1}/care`, {});
+  if (run !== advice.run) return;  // 等待時已關閉視窗
+  if (data.ok) cares[i] = data.care;
+  showCare(data.ok ? null : data.message + (states[i]?.waiting ? "。沒有建議也可以先完成設定。" : ""));
+}
+
+function openCare(i) {
+  advice.pot = i;
+  $("careTitle").textContent = `${pots[i].querySelector(".species span").textContent}的照料建議`;
+  $("care").showModal();
+  if (cares[i]) showCare();
+  else if (canIdentify) fetchCare();
+  else showCare("尚未設定 Gemini 金鑰，無法取得照料建議，其他功能可以照常使用。");
+}
+
+$("fetchCare").onclick = fetchCare;
+$("finishSetup").onclick = async () => {
+  const run = advice.run, i = advice.pot;
+  careBusy(true);
+  const data = await post(`/api/pots/${i + 1}/finish`, {});
+  if (data.ok) showMessage(messages[i], data.message);
+  refresh();
+  if (run !== advice.run) return;
+  if (data.ok) $("care").close();
+  else showCare(data.message);
+};
+$("closeCare").onclick = () => $("care").close();
+$("care").addEventListener("close", () => advice.run++);
+pots.forEach((pot, i) => pot.querySelector(".showCare").onclick = () => openCare(i));
 
 // 初次使用：接了攝影機、還沒有照片時自動跳出；校正到一半則不打擾
 function firstUse() {

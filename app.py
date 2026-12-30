@@ -48,7 +48,8 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         return render_template("index.html", simulate=simulate, plants=plants,
                                has_camera=camera.available(),
                                can_identify=identifier.available(),
-                               max_name=plant_id.MAX_NAME)
+                               max_name=plant_id.MAX_NAME,
+                               cares=[(p["species"] or {}).get("care") for p in plants])
 
     @app.get("/api/status")
     def status():
@@ -154,18 +155,52 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
         if not 1 <= len(name) <= plant_id.MAX_NAME or len(scientific) > 80:
             return jsonify(ok=False, message=f"植物名稱必須是 1 到 {plant_id.MAX_NAME} 個字"), 400
         try:
-            plant_id.save_plant(config.POTS[number - 1]["channel"], name, scientific)
+            # 已經設定完成過的，換植物時不必再等一次
+            plant_id.save_plant(config.POTS[number - 1]["channel"], name, scientific,
+                                done=not controller.status()["waiting"])
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存植物名稱：{exc}"), 500
-        controller.finish_setup()
         return jsonify(ok=True, message=f"已設定為{name}", name=name, scientific_name=scientific)
+
+    @app.post("/api/pots/<int:number>/care")
+    def care(number):
+        """取得目前植物的照料建議並儲存。"""
+        pot(number)
+        channel = config.POTS[number - 1]["channel"]
+        plant = plant_id.load_plant(channel)
+        if not plant:
+            return jsonify(ok=False, message="請先辨識植物或輸入植物名稱"), 409
+        try:
+            advice = identifier.care(plant["name"], plant["scientific_name"])
+            if not plant_id.update_plant(channel, plant["name"], care=advice):
+                return jsonify(ok=False, message="植物剛剛換了，請重新取得建議"), 409
+        except plant_id.IdentifyError as exc:
+            return jsonify(ok=False, message=str(exc)), 503
+        except OSError as exc:
+            return jsonify(ok=False, message=f"無法儲存照料建議：{exc}"), 500
+        return jsonify(ok=True, care=advice)
+
+    @app.post("/api/pots/<int:number>/finish")
+    def finish(number):
+        """使用者看完建議後按「完成設定」，自動澆水從這時開始。"""
+        controller = pot(number)
+        channel = config.POTS[number - 1]["channel"]
+        plant = plant_id.load_plant(channel)
+        try:
+            if not plant or not plant_id.update_plant(channel, plant["name"], done=True):
+                return jsonify(ok=False, message="請先辨識植物或輸入植物名稱"), 409
+        except OSError as exc:
+            return jsonify(ok=False, message=f"無法儲存設定：{exc}"), 500
+        controller.finish_setup()
+        auto = controller.status()["auto"]
+        return jsonify(ok=True, message="設定完成，自動澆水" + ("已開始" if auto else "目前為關閉"))
 
     return app
 
 
 def setup_options(channel):
-    """使用者確認植物名稱或選擇略過之前，自動澆水要先等待；只拍了照片還不算完成。"""
-    done = cam.skip_path(channel).exists() or f"CH{channel}" in plant_id.load_plants()
+    """使用者按下「完成設定」或選擇略過之前，自動澆水要先等待。"""
+    done = cam.skip_path(channel).exists() or plant_id.setup_done(channel)
     return {"waiting": not done, "skip_setup": functools.partial(cam.skip_setup, channel)}
 
 

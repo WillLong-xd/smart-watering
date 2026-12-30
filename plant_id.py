@@ -1,4 +1,4 @@
-"""植物辨識：把照片傳給 Google Gemini 找出植物名稱，並記住使用者確認過的植物。
+"""植物辨識與照料建議：用 Google Gemini 從照片找出植物名稱，再依名稱提供照料建議。
 
 設定金鑰（只需一次，在樹莓派執行）：python3 plant_id.py
 """
@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -39,9 +40,27 @@ SCHEMA = {
     "required": ["found", "name", "scientific_name", "confidence"],
 }
 
+CARE_PROMPT = """使用者在台灣用盆栽種植下面這種植物，請用繁體中文寫給初學者照料建議。
+每一項 1 到 2 句、60 字以內，直接寫重點，不要重複植物名稱。
+environment：適合的光線、溫度與濕度。
+placement：建議放在家中哪裡，以及不適合的位置。
+watering：大約幾天澆一次、怎麼判斷該澆水，夏天和冬天不同時要說明。
+care：施肥、修剪、換盆等日常照顧。
+caution：最常見的問題；對人或寵物有毒時一定要寫出來。
+known：這不是植物名稱，或你不認識這種植物時填 false，其他欄位填空字串，不要編造。
+植物："""
+
+CARE_FIELDS = ("environment", "placement", "watering", "care", "caution")
+CARE_SCHEMA = {
+    "type": "object",
+    "properties": {"known": {"type": "boolean"},
+                   **{field: {"type": "string"} for field in CARE_FIELDS}},
+    "required": ["known", *CARE_FIELDS],
+}
+
 
 class IdentifyError(Exception):
-    """辨識失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼，
+    """辨識或取得建議失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼，
     等不到回應時是 TIMEOUT，其他情況是 None。"""
 
     def __init__(self, message, code=None):
@@ -61,8 +80,14 @@ def write_private(path, text):
     os.replace(temporary, path)
 
 
+_plants_lock = threading.Lock()  # 避免兩支手機同時修改時互相蓋掉
+
+
 def load_plants():
-    """回傳 {"CH0": {"name": 名稱, "scientific_name": 學名}}；檔案損壞時當作沒有資料。"""
+    """回傳 {"CH0": {name, scientific_name, done, care}}；檔案損壞時當作沒有資料。
+
+    done 是使用者是否按過「完成設定」；care 是照料建議，還沒取得時沒有這一項。
+    """
     try:
         data = json.loads(PLANT_FILE.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -73,10 +98,36 @@ def load_plants():
     return data if isinstance(data, dict) else {}
 
 
-def save_plant(channel, name, scientific_name=""):
+def load_plant(channel):
+    return load_plants().get(f"CH{channel}")
+
+
+def _write_plant(channel, plant):
     plants = load_plants()
-    plants[f"CH{channel}"] = {"name": name, "scientific_name": scientific_name}
+    plants[f"CH{channel}"] = plant
     write_private(PLANT_FILE, json.dumps(plants, ensure_ascii=False, indent=2))
+
+
+def save_plant(channel, name, scientific_name="", done=False):
+    """換了植物，舊的照料建議就不再適用，所以不保留。"""
+    with _plants_lock:
+        _write_plant(channel, {"name": name, "scientific_name": scientific_name, "done": done})
+
+
+def update_plant(channel, name, **changes):
+    """只在植物仍是 name 時更新，避免把建議存到剛換的另一種植物上。"""
+    with _plants_lock:
+        plant = load_plant(channel)
+        if not plant or plant["name"] != name:
+            return False
+        _write_plant(channel, {**plant, **changes})
+        return True
+
+
+def setup_done(channel):
+    """舊版存的資料沒有 done，當時確認名稱就算完成。"""
+    plant = load_plant(channel)
+    return plant is not None and plant.get("done", True)
 
 
 def load_key():
@@ -152,25 +203,54 @@ class GeminiIdentifier:
         if exclude:
             prompt += "\n使用者確認過不是這些植物，請找其他可能：" + json.dumps(
                 list(exclude), ensure_ascii=False)
-        reply = generate(key, {
-            "contents": [{"parts": [
-                {"inline_data": {"mime_type": "image/jpeg",
-                                 "data": base64.b64encode(photo).decode()}},
-                {"text": prompt},
-            ]}],
-            "generationConfig": {
-                "thinkingConfig": {"thinkingLevel": "low"},
-                "responseFormat": {"text": {"mimeType": "APPLICATION_JSON", "schema": SCHEMA}},
-            },
-        })
-        return parse_reply(reply)
+        image = {"inline_data": {"mime_type": "image/jpeg",
+                                 "data": base64.b64encode(photo).decode()}}
+        return parse_reply(generate(key, request_body([image, {"text": prompt}], SCHEMA)))
+
+    def care(self, name, scientific_name=""):
+        """依植物名稱回傳照料建議 {environment, placement, watering, care, caution}。"""
+        key = load_key()
+        if not key:
+            raise IdentifyError("尚未設定 Gemini 金鑰，無法取得照料建議")
+        prompt = CARE_PROMPT + json.dumps([name, scientific_name], ensure_ascii=False)
+        return parse_care(generate(key, request_body([{"text": prompt}], CARE_SCHEMA)))
+
+
+def request_body(parts, schema):
+    return {
+        "contents": [{"parts": parts}],
+        "generationConfig": {
+            "thinkingConfig": {"thinkingLevel": "low"},
+            "responseFormat": {"text": {"mimeType": "APPLICATION_JSON", "schema": schema}},
+        },
+    }
+
+
+BAD_REPLY = (KeyError, IndexError, TypeError, AttributeError, ValueError)
+
+
+def answer_json(reply):
+    parts = reply["candidates"][0]["content"]["parts"]
+    return json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+
+
+def parse_care(reply):
+    try:
+        result = answer_json(reply)
+        known = result["known"] is True
+        care = {field: " ".join(str(result[field]).split())[:300] for field in CARE_FIELDS}
+    except BAD_REPLY as exc:
+        log.warning("看不懂 Gemini 的回答：%.500s", reply)
+        raise IdentifyError("這次沒有得到照料建議，請再試一次") from exc
+    if not known or not all(care.values()):
+        raise IdentifyError("AI 不認識這個植物名稱，請確認有沒有打錯字")
+    return care
 
 
 def parse_reply(reply):
     """AI 的回答不一定符合格式，所以逐項檢查。"""
     try:
-        parts = reply["candidates"][0]["content"]["parts"]
-        result = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+        result = answer_json(reply)
         name = " ".join(str(result["name"]).split())[:MAX_NAME]
         confidence = result["confidence"]
         return {
@@ -179,7 +259,7 @@ def parse_reply(reply):
             "scientific_name": " ".join(str(result["scientific_name"]).split())[:80],
             "confidence": confidence if confidence in ("high", "medium") else "low",
         }
-    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
+    except BAD_REPLY as exc:
         log.warning("看不懂 Gemini 的回答：%.500s", reply)
         raise IdentifyError("這次沒有得到辨識結果，請再試一次或重拍照片") from exc
 
@@ -200,6 +280,15 @@ class SimulatedIdentifier:
         name, scientific_name, confidence = next(self._answers)
         return {"found": True, "name": name, "scientific_name": scientific_name,
                 "confidence": confidence}
+
+    def care(self, name, scientific_name=""):
+        return {
+            "environment": "喜歡明亮的散射光，適合 18 到 30 度，濕度中等即可。",
+            "placement": "放在靠窗但不會被太陽直射的位置，避免冷氣直吹。",
+            "watering": "夏天約 5 到 7 天澆一次，冬天約 10 到 14 天；表土乾了再澆。",
+            "care": "春夏每月施一次稀釋液肥，每 1 到 2 年換盆。",
+            "caution": "澆水過多容易爛根；汁液可能刺激皮膚，避免寵物啃咬。",
+        }
 
 
 def main():

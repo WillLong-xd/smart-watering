@@ -37,7 +37,6 @@
   .message { display: flex; align-items: flex-end; min-height: 3em; margin: 0 0 6px; }
   .col { display: flex; flex-direction: column; }
   .col .pot { flex: 1; }
-  h3 { font-size: .9rem; margin: 8px 0 0; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { padding: 4px 0; }
   li time { color: #59665c; margin-right: 10px; font-variant-numeric: tabular-nums; }
@@ -57,7 +56,7 @@
     .multi .pot li time { display: block; }
   }
   .photo { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; margin-bottom: 12px; }
-  .shoot, .identify { margin-top: 8px; }
+  .shoot, .identify, .showEvents { margin-top: 8px; }
   .showCare { margin-bottom: 12px; }
   fieldset { border: 1px solid #7fa6d6; background: #eef4fb; border-radius: 8px; margin: 0 0 12px; padding: 12px; }
   legend { font-weight: 600; padding: 0 4px; }
@@ -162,8 +161,8 @@
       <button class="calCancel plain">取消校正</button>
     </div>
     {% if plants|length == 1 %}{{ ask_box() }}{% endif %}
-    <h3>最近紀錄</h3>
-    <ul class="events"></ul>
+    <button class="showEvents plain" aria-expanded="false" aria-controls="events{{ loop.index }}">顯示最近紀錄</button>
+    <ul class="events" id="events{{ loop.index }}" hidden></ul>
   </section>
   </div>
   {% endfor %}
@@ -812,6 +811,13 @@ $("resetName").onclick = () => rename("");
 const renameClosed = () => speak("已取消，名稱沒有變更。");
 $("closeRename").onclick = () => { $("rename").close(); renameClosed(); };
 $("rename").addEventListener("cancel", renameClosed);
+pots.forEach(pot => pot.querySelector(".showEvents").onclick = event => {
+  const button = event.currentTarget, list = pot.querySelector(".events");
+  list.hidden = !list.hidden;
+  button.setAttribute("aria-expanded", !list.hidden);
+  button.textContent = list.hidden ? "顯示最近紀錄" : "收起最近紀錄";
+  speak(list.hidden ? "已收起最近紀錄。" : "已顯示最近紀錄。");
+});
 pots.forEach((pot, i) => pot.querySelector(".rename").onclick = () => {
   openRename(i);
   speak("請輸入新的名稱。");

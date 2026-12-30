@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -39,7 +40,11 @@ SCHEMA = {
 
 
 class IdentifyError(Exception):
-    """辨識失敗；訊息會直接顯示在網頁上。"""
+    """辨識失敗；訊息會直接顯示在網頁上。code 是 Gemini 的 HTTP 錯誤碼。"""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 # ---------------- 儲存 ----------------
@@ -97,17 +102,34 @@ def call_gemini(url, key, body=None):
         elif exc.code == 429:
             message = "Gemini 的免費額度暫時用完了，請稍後再試"
         elif exc.code == 404:
-            message = f"找不到模型 {config.GEMINI_MODEL}，請更新 config.py 的 GEMINI_MODEL"
+            message = "找不到設定的 Gemini 模型，請更新 config.py 的 GEMINI_MODEL"
         elif exc.code >= 500:
-            message = "Gemini 目前忙碌中，請稍後再試"
+            message = "Gemini 目前忙碌中，請過幾分鐘再試，或先手動輸入名稱"
         else:
             message = f"Gemini 無法處理這個要求（錯誤 {exc.code}）"
-        raise IdentifyError(message) from exc
+        raise IdentifyError(message, exc.code) from exc
     except (OSError, http.client.HTTPException) as exc:  # 包含逾時與沒有網路
         log.warning("無法連線到 Gemini：%s", exc)
         raise IdentifyError("無法連線到 Gemini，請確認樹莓派有連上網路") from exc
     except ValueError as exc:  # 金鑰含有不合法的字元，或回應不是 JSON
         raise IdentifyError("無法使用 Gemini，請重新設定金鑰後再試") from exc
+
+
+def generate(key, body):
+    """請模型回答。忙碌時稍後再試一次，仍不行或額度用完就改用備用模型。"""
+    for model in (config.GEMINI_MODEL, config.GEMINI_BACKUP_MODEL):
+        for last_try in (False, True):
+            try:
+                return call_gemini(f"{API}/{model}:generateContent", key, body)
+            except IdentifyError as exc:
+                error = exc
+            busy = error.code is not None and error.code >= 500
+            if not busy and error.code not in (404, 429):
+                raise error  # 金鑰錯誤或沒有網路，換模型也沒有用
+            if not busy or last_try:
+                break
+            time.sleep(config.GEMINI_RETRY_SECONDS)
+    raise error
 
 
 class GeminiIdentifier:
@@ -123,7 +145,7 @@ class GeminiIdentifier:
         if exclude:
             prompt += "\n使用者確認過不是這些植物，請找其他可能：" + json.dumps(
                 list(exclude), ensure_ascii=False)
-        reply = call_gemini(f"{API}/{config.GEMINI_MODEL}:generateContent", key, {
+        reply = generate(key, {
             "contents": [{"parts": [
                 {"inline_data": {"mime_type": "image/jpeg",
                                  "data": base64.b64encode(photo).decode()}},

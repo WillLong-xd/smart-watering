@@ -112,7 +112,7 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
     @app.post("/api/pots/<int:number>/photo")
     def save_photo(number):
         """儲存使用者在網頁上看到並選定的那一張。"""
-        controller = pot(number)
+        pot(number)
         if not request.content_length or request.content_length > config.MAX_PHOTO_BYTES:
             return jsonify(ok=False, message="照片是空的或太大"), 400
         data = request.get_data()
@@ -122,7 +122,6 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
             cam.save_photo(config.POTS[number - 1]["channel"], data)
         except OSError as exc:
             return jsonify(ok=False, message=f"無法儲存照片：{exc}"), 500
-        controller.finish_setup()
         return jsonify(ok=True, message="照片已儲存")
 
     @app.post("/api/pots/<int:number>/identify")
@@ -165,10 +164,9 @@ def create_app(controllers, simulate=False, camera=None, identifier=None):
 
 
 def setup_options(channel):
-    """還沒拍照、沒有植物名稱，也沒有略過時，自動澆水要先等待。"""
-    done = (cam.photo_path(channel).exists() or cam.skip_path(channel).exists()
-            or f"CH{channel}" in plant_id.load_plants())
-    return {"waiting": not done, "skip_setup": functools.partial(cam.skip_photo, channel)}
+    """使用者確認植物名稱或選擇略過之前，自動澆水要先等待；只拍了照片還不算完成。"""
+    done = cam.skip_path(channel).exists() or f"CH{channel}" in plant_id.load_plants()
+    return {"waiting": not done, "skip_setup": functools.partial(cam.skip_setup, channel)}
 
 
 def build_controllers(simulate):

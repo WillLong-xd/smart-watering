@@ -42,6 +42,8 @@ MAX_PHOTO_BYTES = 5_000_000  # 單張照片的大小上限
 
 # ---- 植物辨識 ----
 GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_BACKUP_MODEL = "gemini-3.5-flash-lite"  # 主要模型忙碌或額度用完時改用
+GEMINI_RETRY_SECONDS = 3   # 模型忙碌時，等幾秒再試
 GEMINI_TIMEOUT = 60        # 等待辨識結果的秒數上限
 
 # ---- 模擬模式（--simulate）----

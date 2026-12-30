@@ -193,8 +193,8 @@ function render(pot, s) {
   q("detail").textContent = `低於 ${s.threshold}% 自動澆水\n${s.wet_limit}% 以上無法澆水\nADC 原始值 ${s.raw ?? "--"}`;
 
   q("pump").textContent = s.pumping ? "運作中" : "停止";
-  q("autoState").textContent = s.calibration ? "校正中暫停" : s.locked ? "已鎖定" : !s.auto ? "關閉" : s.waiting ? "等待拍照" : "開啟";
-  q("auto").textContent = s.locked ? "解除鎖定" : !s.auto ? "開啟" : s.waiting ? "略過拍照" : "關閉";
+  q("autoState").textContent = s.calibration ? "校正中暫停" : s.locked ? "已鎖定" : !s.auto ? "關閉" : s.waiting ? "等待設定" : "開啟";
+  q("auto").textContent = s.locked ? "解除鎖定" : !s.auto ? "開啟" : s.waiting ? "略過設定" : "關閉";
   q("auto").disabled = !!s.calibration;
   q("water").disabled = !canWater(s);
   q("water").textContent = s.calibration ? "校正中，暫停澆水" : s.too_wet ? "濕度已達上限" : s.soak_remaining && !s.pumping ? `等待滲透 ${s.soak_remaining} 秒` : "手動澆水一次";
@@ -203,7 +203,7 @@ function render(pot, s) {
 
   const alerts = [];
   if (!s.calibrated && !s.calibration) alerts.push("感測器尚未校正，自動澆水停用。請按下方的「校正感測器」。");
-  if (s.waiting && s.auto && !s.calibration) alerts.push("還沒拍攝植物，自動澆水尚未開始。請按「拍攝植物照片」；不想拍照可按「略過拍照」。");
+  if (s.waiting && s.auto && !s.calibration) alerts.push(`植物設定還沒完成，自動澆水尚未開始。請按「${q("photo").hidden ? "拍攝植物照片" : "辨識植物"}」，確認植物名稱後就會開始；不想設定可按「略過設定」。`);
   if (s.error) alerts.push(s.error);
   if (s.locked) alerts.push("多次澆水後土壤仍過乾，請檢查水箱、水管與感測器。");
   setAlert(q("note"), alerts.join(" "));
@@ -406,7 +406,7 @@ async function post(path, body) {
 $("startIdentify").onclick = async () => {
   const run = ++ident.run;
   if (ident.result) ident.rejected = [...ident.rejected, ident.result.name].slice(-10);
-  showIdentify("辨識中，大約需要幾秒到一分鐘…");
+  showIdentify("辨識中，大約需要幾秒到一分鐘。Gemini 忙碌時會自動重試…");
   identifyBusy(true);
   const data = await post(`/api/pots/${ident.pot + 1}/identify`, {exclude: ident.rejected});
   if (run !== ident.run) return;  // 等待時已關閉視窗
@@ -427,7 +427,7 @@ async function acceptPlant(plant) {
     showMessage(messages[pots.indexOf(pot)], data.message);
   }
   if (run !== ident.run) return;
-  if (data.ok) $("identify").close();
+  if (data.ok) { $("identify").close(); refresh(); }
   else showIdentify(data.message, result);
 }
 

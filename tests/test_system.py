@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import camera as cam
 import config
-from app import create_app, setup_options
+from app import create_app, pot_name, setup_options
 from controller import WateringController
 import hardware
 import plant_id
@@ -672,6 +672,34 @@ class IdentifyTest(unittest.TestCase):
                 io.BytesIO(json.dumps(reply).encode())]) as urlopen:
             r = self.web.post("/api/pots/1/care", json={})
         return r.status_code, r.get_json(), urlopen.call_args
+
+    def test_title_defaults_to_plant_and_can_be_renamed(self):
+        def title():
+            name = self.web.get("/api/status").get_json()[0]["name"]
+            self.assertIn(f"<h2>{name}</h2>", self.web.get("/").get_data(as_text=True))
+            self.assertEqual(pot_name(config.POTS[0]), name)  # 重新啟動後使用的名稱
+            return name
+
+        def post(path, name):
+            return self.web.post(f"/api/pots/1/{path}", json={"name": name}).status_code
+        post("plant", "黃金葛")
+        self.assertEqual(title(), "黃金葛")
+        plant_id.update_plant(0, "黃金葛", care=self.CARE)
+        self.assertEqual(post("name", " 小綠 "), 200)
+        self.assertEqual(title(), "小綠")
+        self.assertEqual(plant_id.load_plant(0)["name"], "黃金葛")
+        self.assertEqual(plant_id.load_plant(0)["care"], self.CARE)
+        self.assertEqual([post("name", n) for n in (None, 1, "長" * 41)], [400] * 3)
+        post("plant", "虎尾蘭")
+        self.assertEqual(title(), "小綠")
+        post("name", "")
+        self.assertEqual(title(), "虎尾蘭")
+
+    def test_rename_before_identifying(self):
+        self.web.post("/api/pots/1/name", json={"name": "陽台"})
+        self.assertIsNone(plant_id.load_plant(0))
+        self.assertFalse(plant_id.setup_done(0))
+        self.assertEqual(pot_name(config.POTS[0]), "陽台")
 
     def test_care_advice_is_saved_until_plant_changes(self):
         self.set_up_photo_and_key()

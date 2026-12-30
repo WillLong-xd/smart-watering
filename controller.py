@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 class WateringController:
     def __init__(self, sensor, pump, calibration, clock=time.monotonic, name="植物",
-                 save=None):
+                 save=None, waiting=False, skip_setup=None):
         self._name = name
         self._sensor = sensor
         self._pump = pump
@@ -32,6 +32,8 @@ class WateringController:
         self._stopping = False
         self._thread = None
 
+        self._waiting = waiting        # 初次使用尚未拍照：不自動澆水，手動澆水不受影響
+        self._skip_setup = skip_setup  # 記住使用者略過拍照的函式，重新啟動後才不會又等拍照
         self._auto = calibration is not None  # 沒校正過就不自動澆水
         self._locked = False
         self._auto_tries = 0
@@ -63,17 +65,32 @@ class WateringController:
         return True, "已開始手動澆水"
 
     def set_auto(self, enabled):
-        """開關自動澆水；重新開啟時會解除鎖定。"""
+        """開關自動澆水；重新開啟時會解除鎖定，尚未拍照時則視為略過拍照。"""
         with self._lock:
             if self._cal:
                 return False, "感測器校正中，請先完成或取消校正"
             if enabled and self._calibration is None:
                 return False, "尚未校正感測器，請先按「校正感測器」"
+            if enabled and self._waiting:
+                try:
+                    if self._skip_setup:
+                        self._skip_setup()
+                except OSError as exc:
+                    log.exception("無法記住略過拍照")
+                    return False, f"無法儲存設定：{exc}"
+                self._waiting = False
             self._auto = enabled
             self._locked = False
             self._auto_tries = 0
             self._add_event("開啟自動澆水" if enabled else "關閉自動澆水")
         return True, "自動澆水已" + ("開啟" if enabled else "關閉")
+
+    def finish_setup(self):
+        """拍好照片或輸入植物名稱後呼叫；自動澆水若是開啟的，從此刻才開始運作。"""
+        with self._lock:
+            if self._waiting:
+                self._waiting = False
+                self._add_event("植物設定完成")
 
     def emergency_stop(self):
         """立即停止水泵，並關閉自動澆水。"""
@@ -120,6 +137,8 @@ class WateringController:
             if self._cal["enable_auto"]:
                 self._auto = True
             self._end_calibration()
+            if self._auto and self._waiting:
+                return True, "校正完成，拍攝植物照片後就會開始自動澆水"
             state = "開啟" if self._auto else "關閉"
         return True, f"校正完成，自動澆水目前為{state}"
 
@@ -143,6 +162,7 @@ class WateringController:
                 "pumping": self._pumping,
                 "auto": self._auto,
                 "locked": self._locked,
+                "waiting": self._waiting,
                 "calibrated": self._calibration is not None,
                 "calibration": self._cal and {
                     "step": self._cal["step"],
@@ -288,7 +308,7 @@ class WateringController:
             if self._moisture >= config.DRY_THRESHOLD:
                 self._auto_tries = 0
                 return False
-            if not self._auto or self._locked:
+            if not self._auto or self._locked or self._waiting:
                 return False
             if self._auto_tries >= config.MAX_AUTO_TRIES:
                 # 可能是水箱沒水、水管脫落，或感測器離開土壤

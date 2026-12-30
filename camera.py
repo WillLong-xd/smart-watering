@@ -33,6 +33,16 @@ def photo_path(channel):
     return PHOTO_DIR / f"CH{channel}.jpg"
 
 
+def skip_path(channel):
+    return PHOTO_DIR / f"CH{channel}.skipped"
+
+
+def skip_photo(channel):
+    """記住使用者選擇不拍照，例如沒有攝影機。"""
+    PHOTO_DIR.mkdir(exist_ok=True)
+    skip_path(channel).touch()
+
+
 def is_jpeg(data):
     return data.startswith(JPEG_START) and JPEG_END in data[-64:]
 

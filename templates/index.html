@@ -78,7 +78,7 @@
      整頁至少和螢幕一樣高，照片吃掉剩下的空間，所以大小螢幕都盡量不用捲動。
      字放大、出現警告或回答很長時，頁面會自然變長，不會切掉內容。 */
   main { display: flex; flex-direction: column; gap: 8px; min-height: 100vh; min-height: 100dvh; max-width: 1600px; margin: 0 auto; padding: 8px 10px; }
-  header { display: grid; grid-template-columns: auto minmax(144px, 1fr); grid-auto-flow: dense; gap: 4px 10px; align-items: center; }  /* dense：聲音說明出現時，緊急停止仍留在第一列 */
+  header { display: grid; grid-template-columns: auto minmax(136px, 1fr); grid-auto-flow: dense; gap: 4px 10px; align-items: center; }  /* dense：聲音說明出現時，緊急停止仍留在第一列 */
   h1, #waterAll, #soundNote { grid-column: 1 / -1; }
   .soundBox { display: contents; }
   #soundNote { margin: 0; }
@@ -126,6 +126,24 @@
     .multi .rows, .multi .rows .row:last-child { flex-direction: column; align-items: stretch; }
     .multi .auto { width: 100%; }
     .multi .row:last-child { margin: 0; }
+  }
+
+  /* 手機一盆：不加外框，把空間留給間距；螢幕越高，間距越大 */
+  @media (max-width: 599px) {
+    main:not(.multi) { --space: clamp(12px, 2.2vh, 20px); gap: var(--space); padding: 12px 16px; }
+    main:not(.multi) header { row-gap: 10px; }
+    main:not(.multi) #stop { padding: 0 4px; }
+    main:not(.multi) .picture { align-self: center; height: 100%; max-height: 210px; }  /* 再高也只是多出底色 */
+    main:not(.multi) .pot { gap: var(--space) 16px; padding: 0; border: 0; border-radius: 0; background: none; }
+    main:not(.multi) .actions { gap: 10px; }
+    main:not(.multi) .actions .plain { background: #fff; border: 1px solid #cfd8ca; }
+    main:not(.multi) .detail { line-height: 1.6; }
+    main:not(.multi) #ask { padding-top: 10px; }
+    main:not(.multi) #ask form { margin: 6px 0 0; }
+    main:not(.multi) #answerBox { margin-top: 8px; }
+    /* 輸入框裡已經有例子，點進去打字時才顯示完整說明 */
+    main:not(.multi) .hint { margin-top: 6px; }
+    main:not(.multi) #ask:not(:focus-within) .hint { display: none; }
   }
 
   /* 平板與電腦：標題、聲音、緊急停止排成一列 */

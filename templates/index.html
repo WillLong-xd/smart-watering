@@ -569,7 +569,8 @@ function showCare(text) {
   $("profileReason").textContent = limits ? limits.reason : "目前沒有 AI 訂的數字。不確定的話，選「一般」就好。";
   $("sources").replaceChildren();
   if (limits) {
-    $("sources").append(limits.sources.length ? "參考維基百科：" : "維基百科沒有可用的種植資料，數字是 AI 依一般知識推估的。");
+    $("sources").append(limits.sources.length ? "參考維基百科：" : limits.offline
+      ? "這次連不上維基百科，數字是 AI 依一般知識推估的。可以晚點按「重新取得建議」再試。" : "維基百科沒有可用的種植資料，數字是 AI 依一般知識推估的。");
     limits.sources.forEach((source, n) => {
       const a = document.createElement("a");
       a.href = source.url;

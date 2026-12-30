@@ -715,8 +715,8 @@ class IdentifyTest(unittest.TestCase):
     CARE = {**{field: f"{field} 建議" for field in plant_id.CARE_FIELDS}}
     LIMITS = {"low": 22, "high": 70, "limits_reason": "葉子會存水", "used_reference": True}
 
-    def care(self, reply, articles=()):
-        with patch("plant_wiki.find_articles", return_value=list(articles)), \
+    def care(self, reply, articles=(), offline=False):
+        with patch("plant_wiki.find_articles", return_value=(list(articles), offline)), \
                 patch("urllib.request.urlopen", side_effect=reply if callable(reply) else [
                 io.BytesIO(json.dumps(reply).encode())]) as urlopen:
             r = self.web.post("/api/pots/1/care", json={})
@@ -759,7 +759,7 @@ class IdentifyTest(unittest.TestCase):
         code, data, call = self.care(self.gemini(answer), [article])
         expected = {**self.CARE, "limits": {
             "low": 22, "high": 70, "reason": "葉子會存水",
-            "sources": [{"title": "條目", "url": article["url"]}]}}
+            "sources": [{"title": "條目", "url": article["url"]}], "offline": False}}
         self.assertEqual((code, data["care"]), (200, expected))
         parts = json.loads(call.args[0].data)["contents"][0]["parts"]
         self.assertEqual(len(parts), 1)  # 只傳名稱，不傳照片
@@ -770,6 +770,8 @@ class IdentifyTest(unittest.TestCase):
         for changes, articles in (({"used_reference": False}, [article]), ({}, [])):
             care = self.care(self.gemini({**answer, **changes}), articles)[1]["care"]
             self.assertEqual(care["limits"]["sources"], [])
+        care = self.care(self.gemini(answer), offline=True)[1]["care"]
+        self.assertTrue(care["limits"]["offline"])
         self.web.post("/api/pots/1/plant", json={"name": "虎尾蘭"})
         self.assertNotIn("care", plant_id.load_plant(0))
 
@@ -858,14 +860,34 @@ class WikiTest(unittest.TestCase):
                         {"extract": ""}, {"fullurl": "javascript:alert(1)"}):
             self.assertIsNone(self.fetch(self.page(**changes)))
         for reply in ({}, TimeoutError(), urllib.error.URLError("no network")):
-            with self.assertLogs("plant_wiki", "WARNING"):
-                self.assertIsNone(self.fetch(reply))
+            with self.assertLogs("plant_wiki", "WARNING"), self.assertRaises(plant_wiki.WikiError):
+                self.fetch(reply)
 
     def test_search_order(self):
         with patch.object(plant_wiki, "fetch_article", return_value=None) as fetch:
-            self.assertEqual(plant_wiki.find_articles("黃金葛", "Epipremnum aureum"), [])
+            self.assertEqual(plant_wiki.find_articles("黃金葛", "Epipremnum aureum"), ([], False))
         self.assertEqual([c.args for c in fetch.call_args_list], [
             ("zh", "Epipremnum aureum"), ("zh", "黃金葛"), ("en", "Epipremnum aureum")])
+
+    def test_connection_failure_is_reported_once(self):
+        for results, expected, calls in (([plant_wiki.WikiError()], ([], True), 1),
+                                         (["條目", plant_wiki.WikiError()], (["條目"], False), 2)):
+            with patch.object(plant_wiki, "fetch_article", side_effect=results) as fetch:
+                self.assertEqual(plant_wiki.find_articles("黃金葛", "E. aureum"), expected)
+                self.assertEqual(fetch.call_count, calls)
+
+    def test_waits_when_asked_to_slow_down(self):
+        def busy(wait):
+            return urllib.error.HTTPError("url", 429, "", {"Retry-After": wait}, io.BytesIO())
+        page = io.BytesIO(json.dumps(self.page()).encode())
+        with patch("urllib.request.urlopen", side_effect=[busy("3"), page]), \
+                patch("time.sleep") as sleep:
+            self.assertIsNotNone(plant_wiki.fetch_article("zh", "a"))
+        sleep.assert_called_once_with(3)
+        for replies in ([busy("600")], [busy("3"), busy("3")]):
+            with patch("urllib.request.urlopen", side_effect=replies), patch("time.sleep"), \
+                    self.assertLogs("plant_wiki", "WARNING"), self.assertRaises(plant_wiki.WikiError):
+                plant_wiki.fetch_article("zh", "a")
 
 
 if __name__ == "__main__":
